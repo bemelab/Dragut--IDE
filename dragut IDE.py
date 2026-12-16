@@ -32,9 +32,23 @@ from PyQt6.QtWidgets import (
     QSplitter, QMenu, QStyle, QToolButton
 )
 
-APP_NAME = "Advanced IDE"
-VERSION  = "4.0d14"
-BUILD    = "2026-02-26 10:38 (+03:00 Europe/Istanbul)"
+import codecs
+from dataclasses import replace
+from PyQt6.QtCore import QSaveFile, QIODevice
+
+APP_NAME = "Dragut IDE"
+VERSION = "4.1.0"
+BUILD = "2026-12-16"
+
+
+def save_utf8(path, text):
+    target = QSaveFile(str(path))
+    data = text.encode("utf-8")
+    if not target.open(QIODevice.OpenModeFlag.WriteOnly):
+        raise OSError(target.errorString())
+    if target.write(data) != len(data) or not target.commit():
+        raise OSError(target.errorString())
+
 
 ANSI_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
 
@@ -92,18 +106,19 @@ class SettingsManager:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             base = asdict(Settings())
-            base.update({k: v for k, v in data.items() if k in base})
+            base.update({k: v for k, v in data.items()
+                         if k in base and type(v) is type(base[k])})
             self.settings = Settings(**base)
+            self.settings.terminal_max_lines = min(1000000, max(500, self.settings.terminal_max_lines))
         except Exception:
             self.settings = Settings()
         return self.settings
 
     def save(self) -> None:
         try:
-            with open(self.path, "w", encoding="utf-8") as f:
-                json.dump(asdict(self.settings), f, indent=2, ensure_ascii=False)
-        except Exception:
-            pass
+            save_utf8(self.path, json.dumps(asdict(self.settings), indent=2, ensure_ascii=False))
+        except OSError as exc:
+            QMessageBox.warning(None, "Settings", str(exc))
 
 
 # =========================
@@ -420,8 +435,16 @@ class ConfigDialog(QDialog):
         self.esp32_reset_mon.setChecked(s.esp32_reset_on_monitor_start)
         self.esp32_reset_up.setChecked(s.esp32_reset_before_upload)
 
+    def accept(self):
+        try:
+            self.apply_to_settings()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Settings", str(exc))
+            return
+        super().accept()
+
     def apply_to_settings(self):
-        s = self.settings
+        s = replace(self.settings)
         s.send_mode      = self.send_mode.currentText()
         s.eol            = self.eol.currentText()
         s.custom_eol     = self.custom_eol.text()
@@ -438,12 +461,20 @@ class ConfigDialog(QDialog):
         s.terminal_autoscroll = self.terminal_autoscroll.isChecked()
         s.strip_ansi     = self.strip_ansi.isChecked()
         s.normalize_crlf_for_display = self.norm_crlf.isChecked()
-        s.terminal_max_lines  = max(500, int(self.term_max_lines.text() or "6000"))
+        s.terminal_max_lines  = int(self.term_max_lines.text() or "6000")
         s.default_language    = self.default_language.currentText()
         s.custom_keywords     = self.custom_keywords.text()
         s.esp32_toggle_dtr_rts_on_connect = self.esp32_toggle_dtr.isChecked()
         s.esp32_reset_on_monitor_start    = self.esp32_reset_mon.isChecked()
         s.esp32_reset_before_upload       = self.esp32_reset_up.isChecked()
+        if not (0 <= s.delay_ms <= 60000 and 1 <= s.ack_timeout_ms <= 60000
+                and 500 <= s.terminal_max_lines <= 1000000):
+            raise ValueError("Delay 0–60000 ms, ACK 1–60000 ms, terminal 500–1000000")
+        if s.eol == "Custom" and not parse_custom_char(s.custom_eol):
+            raise ValueError("Custom EOL boş olamaz")
+        if s.ack_enabled and s.ack_eol == "Custom" and not parse_custom_char(s.ack_custom_eol):
+            raise ValueError("ACK EOL boş olamaz")
+        self.settings.__dict__.update(vars(s))
 
 
 # =========================
@@ -456,19 +487,22 @@ class IOManager:
         self._lock = threading.Lock()
 
     def is_connected(self) -> bool:
-        if self.serial_conn and self.serial_conn.is_open: return True
-        if self.tcp_sock: return True
-        return False
+        port = self.serial_conn
+        return bool((port and port.is_open) or self.tcp_sock)
 
     def connect_serial(self, port: str, baud: int) -> None:
         self.disconnect()
-        self.serial_conn = serial.Serial(port, baud, timeout=0)
+        self.serial_conn = serial.Serial(port, baud, timeout=0, write_timeout=1)
 
     def connect_tcp(self, ip: str, port: int) -> None:
         self.disconnect()
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(3.0)
-        s.connect((ip, port))
+        try:
+            s.connect((ip, port))
+        except OSError:
+            s.close()
+            raise
         s.setblocking(False)
         self.tcp_sock = s
 
@@ -486,7 +520,9 @@ class IOManager:
     def write(self, data: bytes) -> None:
         with self._lock:
             if self.serial_conn and self.serial_conn.is_open:
-                self.serial_conn.write(data); return
+                if self.serial_conn.write(data) != len(data):
+                    raise IOError("Eksik seri yazma")
+                return
             if self.tcp_sock:
                 self.tcp_sock.sendall(data); return
         raise RuntimeError("Not connected")
@@ -494,12 +530,15 @@ class IOManager:
     def read_nonblocking(self, max_bytes: int = 4096) -> bytes:
         with self._lock:
             if self.serial_conn and self.serial_conn.is_open:
-                try: return self.serial_conn.read(max_bytes)
-                except Exception: return b""
+                return self.serial_conn.read(max_bytes)
             if self.tcp_sock:
-                try: return self.tcp_sock.recv(max_bytes)
-                except BlockingIOError: return b""
-                except Exception: return b""
+                try:
+                    data = self.tcp_sock.recv(max_bytes)
+                except BlockingIOError:
+                    return b""
+                if not data:
+                    raise ConnectionError("TCP bağlantısı kapandı")
+                return data
         return b""
 
 
@@ -508,6 +547,7 @@ class IOManager:
 # =========================
 class RXWorker(QThread):
     data_received = pyqtSignal(bytes)
+    lost = pyqtSignal(str)
 
     def __init__(self, io_mgr: IOManager):
         super().__init__()
@@ -522,12 +562,20 @@ class RXWorker(QThread):
         while not self._stop:
             if not self.io_mgr.is_connected():
                 time.sleep(0.02); continue
-            data = self.io_mgr.read_nonblocking(4096)
+            try:
+                data = self.io_mgr.read_nonblocking(4096)
+            except OSError as exc:
+                self.io_mgr.disconnect()
+                self.lost.emit(str(exc))
+                continue
             if data:
                 self.data_received.emit(data)
-                if self.ack_queue is not None:
-                    try: self.ack_queue.put_nowait(data)
-                    except Exception: pass
+                pending = self.ack_queue
+                if pending is not None:
+                    try:
+                        pending.put_nowait(data)
+                    except queue.Full:
+                        pending.overflow.set()
             else:
                 time.sleep(0.01)
 
@@ -536,39 +584,46 @@ class RXWorker(QThread):
 # Log Writer
 # =========================
 class LogWriter(QThread):
+    failed = pyqtSignal(str)
+
     def __init__(self):
         super().__init__()
-        self._queue:   List[str] = []
-        self._lock     = threading.Lock()
-        self._running  = False
-        self._file     = None
+        self._running = False
 
-    def start_logging(self, path: str):
-        self._file    = open(path, "a", encoding="utf-8", errors="replace")
+    def start_logging(self, path):
+        if self.isRunning():
+            raise RuntimeError("Önceki günlük kapanıyor")
+        self._file = open(path, "a", encoding="utf-8")
+        self._queue = queue.Queue(maxsize=4096)
         self._running = True
-        if not self.isRunning(): self.start()
+        self.start()
 
     def stop_logging(self):
         self._running = False
-        time.sleep(0.05)
-        if self._file:
-            try: self._file.flush(); self._file.close()
-            except Exception: pass
-        self._file = None
+        self.wait()
 
-    def log(self, line: str):
-        if not self._running: return
-        with self._lock: self._queue.append(line)
+    def log(self, line):
+        if self._running:
+            try:
+                self._queue.put_nowait(line)
+            except queue.Full:
+                self._running = False
+                self.failed.emit("Günlük kuyruğu doldu, kayıt durdu")
 
     def run(self):
-        while True:
-            if not self._running: time.sleep(0.05); continue
-            with self._lock:
-                batch = self._queue[:]; self._queue.clear()
-            if batch and self._file:
-                try: self._file.writelines(batch); self._file.flush()
-                except Exception: pass
-            time.sleep(0.02)
+        try:
+            with self._file as stream:
+                while self._running or not self._queue.empty():
+                    try:
+                        line = self._queue.get(timeout=0.05)
+                    except queue.Empty:
+                        continue
+                    stream.write(line)
+                    stream.flush()
+        except OSError as exc:
+            self._running = False
+            self.failed.emit(str(exc))
+
 
 
 # =========================
@@ -626,79 +681,111 @@ def bytes_to_hex(data: bytes) -> str:
 # =========================
 # Upload Worker
 # =========================
+def prepare_upload(text, settings):
+    packets = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            packets.append(build_payload_from_line(line, settings))
+        except ValueError as exc:
+            raise ValueError(f"Satır {number}: {exc}") from exc
+    if not packets:
+        raise ValueError("Gönderilecek program boş")
+    if settings.ack_enabled:
+        if settings.ack_eol != "None" and not ack_eol_bytes(settings):
+            raise ValueError("Geçersiz ACK EOL")
+        if not 1 <= settings.ack_timeout_ms <= 60000:
+            raise ValueError("Geçersiz ACK süresi")
+    if settings.delay_enabled and not 0 <= settings.delay_ms <= 60000:
+        raise ValueError("Geçersiz gecikme")
+    return packets
+
+
 class UploadWorker(QThread):
-    progress     = pyqtSignal(int, int)
-    finished_ok  = pyqtSignal()
-    finished_fail= pyqtSignal(str)
+    progress = pyqtSignal(int, int)
+    sent = pyqtSignal(int)
+    finished_ok = pyqtSignal()
+    finished_fail = pyqtSignal(str)
 
-    def __init__(self, io_mgr: IOManager, settings: Settings,
-                 lines: List[str], ack_queue: "queue.Queue"):
+    def __init__(self, io_mgr, settings, packets):
         super().__init__()
-        self.io_mgr    = io_mgr
-        self.settings  = settings
-        self.lines     = lines
-        self.ack_queue = ack_queue
-        self._cancel   = False
+        self.io_mgr = io_mgr
+        self.settings = replace(settings)
+        self.packets = packets
+        self.cancelled = threading.Event()
+        self.ack_queue = None
+        if settings.ack_enabled:
+            self.ack_queue = queue.Queue(maxsize=256)
+            self.ack_queue.overflow = threading.Event()
 
-    def cancel(self): self._cancel = True
+    def cancel(self):
+        self.cancelled.set()
+
+    def pause(self, seconds=0):
+        if self.cancelled.wait(seconds):
+            raise InterruptedError("Upload cancelled")
+
+    def _wait_for_ack(self):
+        s = self.settings
+        expected = (s.ack_text.strip() or "ok").encode().lower()
+        delimiter = ack_eol_bytes(s)
+        deadline = time.monotonic() + s.ack_timeout_ms / 1000
+        buf = b""
+        while True:
+            self.pause()
+            if self.ack_queue.overflow.is_set():
+                raise IOError("ACK kuyruğu doldu")
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("ACK zaman aşımı")
+            try:
+                buf += self.ack_queue.get(timeout=min(0.02, remaining))
+            except queue.Empty:
+                continue
+            if len(buf) > 65536:
+                raise IOError("ACK çok uzun")
+            frames = buf.split(delimiter) if delimiter else [buf]
+            buf = frames.pop() if delimiter else buf
+            for frame in frames:
+                value = frame.strip().lower()
+                if value == expected or (expected == b"ok" and value == b"ok."):
+                    return
+                if value.startswith((b"error", b"not ok", b"nok", b"fail")):
+                    raise IOError(frame.decode(errors="replace"))
+
+    def send_packet(self, packet):
+        self.pause()
+        if self.ack_queue is not None:
+            for _ in range(self.ack_queue.maxsize):
+                try:
+                    self.ack_queue.get_nowait()
+                except queue.Empty:
+                    break
+        self.io_mgr.write(packet)
+        self.sent.emit(len(packet))
+        if self.ack_queue is not None:
+            self._wait_for_ack()
 
     def run(self):
         try:
-            total = len(self.lines)
-            if total == 0: self.finished_ok.emit(); return
-
-            ack_text_only = (self.settings.ack_text or "ok").encode("utf-8", errors="replace")
-            timeout_s = max(1.0, self.settings.ack_timeout_ms / 1000.0)
-
-            # Kuyruktaki eski/stale veriyi temizle (NEW cevabı vs.)
-            time.sleep(0.05)
-            while not self.ack_queue.empty():
-                try: self.ack_queue.get_nowait()
-                except queue.Empty: break
-
-            for i, line in enumerate(self.lines, start=1):
-                if self._cancel:
-                    self.finished_fail.emit("Upload cancelled"); return
-
-                payload = build_payload_from_line(line, self.settings)
-                self.io_mgr.write(payload)
-
-                if self.settings.delay_enabled and self.settings.delay_ms > 0:
-                    time.sleep(self.settings.delay_ms / 1000.0)
-
-                if self.settings.ack_enabled:
-                    if not self._wait_for_ack(ack_text_only, timeout_s):
-                        self.finished_fail.emit("ACK gelmedi (timeout)"); return
-
-                self.progress.emit(i, total)
-
+            if not self.packets:
+                raise ValueError("Boş program")
+            s = self.settings
+            if s.send_new_before_upload:
+                self.send_packet(b"NEW\r\n")
+                if not s.ack_enabled:
+                    self.pause(0.4)
+            for i, packet in enumerate(self.packets, 1):
+                self.send_packet(packet)
+                self.progress.emit(i, len(self.packets))
+                if s.delay_enabled and i < len(self.packets):
+                    self.pause(s.delay_ms / 1000)
+            self.pause()
             self.finished_ok.emit()
-        except Exception as e:
-            self.finished_fail.emit(str(e))
+        except Exception as exc:
+            self.finished_fail.emit(str(exc))
 
-    def _wait_for_ack(self, ack_text_only: bytes, timeout_s: float) -> bool:
-        # ack_text boşsa: herhangi bir veri gelince True say
-        if not ack_text_only:
-            try:
-                self.ack_queue.get(timeout=timeout_s)
-                return True
-            except queue.Empty:
-                return False
-        # Normal eşleştirme: \r sıyır (ESP32 CRLF -> LF), büyük/küçük harf yok say
-        ack_lower = ack_text_only.lower()
-        start = time.time()
-        buf   = b""
-        while time.time() - start < timeout_s:
-            if self._cancel: return False
-            try:
-                chunk = self.ack_queue.get(timeout=0.02)
-                buf  += chunk.replace(b"\r", b"")
-                if len(buf) > 65536: buf = buf[-65536:]
-                if ack_lower in buf.lower():
-                    return True
-            except queue.Empty:
-                pass
-        return False
 
 
 # =========================
@@ -751,17 +838,20 @@ class AdvancedIDEWindow(QMainWindow):
 
         self.rx_worker = RXWorker(self.io_mgr)
         self.rx_worker.data_received.connect(self._on_rx_data)
-        self.rx_worker.start()
+        self.rx_worker.lost.connect(self._connection_lost)
+        self._reset_decoder()
 
         self.log_writer      = LogWriter()
         self.logging_enabled = False
+        self.log_writer.failed.connect(self._log_failed)
         self.log_file_path   = ""
 
         self._build_ui()
         self._apply_theme()
         self._apply_terminal_limits()
 
-        self.rate_timer = QTimer()
+        self.rx_worker.start()
+        self.rate_timer = QTimer(self)
         self.rate_timer.timeout.connect(self._update_rates)
         self.rate_timer.start(1000)
         self._update_statusbar()
@@ -1136,6 +1226,9 @@ class AdvancedIDEWindow(QMainWindow):
         try:
             with open(path, "r", encoding="utf-8") as f: content = f.read()
             tab = self._current_tab()
+            if tab and (tab.is_modified() or tab.file_path or tab.editor.toPlainText()):
+                self._new_tab()
+                tab = self._current_tab()
             if not tab: return
             tab.editor.setPlainText(content)
             tab.file_path = path
@@ -1155,14 +1248,15 @@ class AdvancedIDEWindow(QMainWindow):
         if not path: return
         tab = self._current_tab()
         if not tab: return
-        tab.file_path = path
+
         self._save_to_path(path)
 
     def _save_to_path(self, path: str):
         tab = self._current_tab()
         if not tab: return
         try:
-            with open(path, "w", encoding="utf-8") as f: f.write(tab.editor.toPlainText())
+            save_utf8(path, tab.editor.toPlainText())
+            tab.file_path = path
             tab.editor.document().setModified(False)
             self._refresh_tab_titles()
         except Exception as e:
@@ -1172,7 +1266,6 @@ class AdvancedIDEWindow(QMainWindow):
     def _open_config(self):
         dlg = ConfigDialog(self, self.settings)
         if dlg.exec():
-            dlg.apply_to_settings()
             self.settings_mgr.save()
             self.lang_combo.setCurrentText(self.settings.default_language)
             self.view_combo.setCurrentText(self.settings.terminal_view)
@@ -1201,6 +1294,7 @@ class AdvancedIDEWindow(QMainWindow):
         else: self._connect()
 
     def _connect(self):
+        if self._upload_busy(): return
         mode = self.mode_combo.currentText()
         try:
             if mode == "Serial":
@@ -1212,6 +1306,7 @@ class AdvancedIDEWindow(QMainWindow):
             else:
                 self.io_mgr.connect_tcp(self.ip_input.text().strip(),
                                         int(self.tcp_port_input.text().strip()))
+            self._reset_decoder()
             self.connect_btn.setText("Stop Monitoring")
             self.connect_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop))
             self.settings.default_mode = mode
@@ -1223,6 +1318,17 @@ class AdvancedIDEWindow(QMainWindow):
             self._update_statusbar()
         except Exception as e:
             QMessageBox.critical(self, "Connect error", str(e))
+
+    def _connection_lost(self, message):
+        if not self.io_mgr.is_connected():
+            self._disconnect()
+            self._insert_text(self.terminal_text, f"[!] {message}\n", True)
+
+    def _upload_busy(self):
+        if self.upload_worker is not None:
+            self.statusBar().showMessage("Upload in progress", 1500)
+            return True
+        return False
 
     def _disconnect(self):
         self._cancel_upload()
@@ -1243,6 +1349,7 @@ class AdvancedIDEWindow(QMainWindow):
 
     # ---- Send command ----
     def _send_command(self, cmd: str):
+        if self._upload_busy(): return
         try:
             payload = (cmd + "\r\n").encode("utf-8")
             self.io_mgr.write(payload)
@@ -1267,6 +1374,10 @@ class AdvancedIDEWindow(QMainWindow):
             w.moveCursor(QTextCursor.MoveOperation.End)
 
     # ---- RX ----
+    def _reset_decoder(self):
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._last_cr = False
+
     def _on_rx_data(self, data: bytes):
         if not data: return
         self.rx_total += len(data)
@@ -1275,12 +1386,15 @@ class AdvancedIDEWindow(QMainWindow):
         for ln in hex_lines:
             self._insert_text(self.hex_rx, ln + "\n", self.settings.terminal_autoscroll)
 
-        decoded = data.decode("utf-8", errors="replace")
+        decoded = self._decoder.decode(data)
         text    = decoded
         if self.settings.strip_ansi:
             text = ANSI_RE.sub("", text)
         if self.settings.normalize_crlf_for_display:
-            text = text.replace("\r\n", "\n").replace("\r", "\n")
+            if text:
+                skip = self._last_cr and text.startswith("\n")
+                self._last_cr = text.endswith("\r")
+                text = text[int(skip):].replace("\r\n", "\n").replace("\r", "\n")
 
         ts = time.strftime("[ %H:%M:%S ] ") if self.settings.terminal_timestamp else ""
         view = self.settings.terminal_view
@@ -1299,6 +1413,7 @@ class AdvancedIDEWindow(QMainWindow):
 
     # ---- Send line ----
     def _send_terminal_line(self):
+        if self._upload_busy(): return
         line = self.cmd_input.text()
         if not line: return
         try:
@@ -1318,43 +1433,34 @@ class AdvancedIDEWindow(QMainWindow):
     def _upload_editor(self):
         if not self.io_mgr.is_connected():
             QMessageBox.information(self, "Not connected", "Önce bağlan."); return
-        if self.upload_worker and self.upload_worker.isRunning():
-            QMessageBox.information(self, "Upload", "Zaten upload çalışıyor."); return
-
-        if self.settings.esp32_reset_before_upload:
-            self._esp32_reset()
-
-        # Send NEW before upload to clear old program
-        if self.settings.send_new_before_upload:
-            try:
-                self.io_mgr.write(b"NEW\r\n")
-                self._insert_text(self.terminal_text, "> NEW\n", True)
-                time.sleep(0.4)   # wait for ESP32 to process and print "Ok."
-            except Exception as e:
-                self._insert_text(self.terminal_text, f"[!] NEW failed: {e}\n", True)
-
-        tab   = self._current_tab()
+        if self._upload_busy(): return
+        tab = self._current_tab()
         if not tab: return
-        lines = [l for l in tab.editor.toPlainText().splitlines() if l.strip()]
-
-        self.progress.setMaximum(max(1, len(lines)))
+        settings = replace(self.settings)
+        try:
+            packets = prepare_upload(tab.editor.toPlainText(), settings)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Upload", str(exc))
+            return
+        if settings.send_new_before_upload:
+            answer = QMessageBox.question(self, "Upload",
+                "NEW cihazdaki programı silecek. Devam edilsin mi?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes: return
+        if settings.esp32_reset_before_upload:
+            self._esp32_reset()
+        self.progress.setMaximum(len(packets))
         self.progress.setValue(0)
-        self.progress.setFormat(f"0/{len(lines)}")
-
-        # ACK queue: rx_worker -> UploadWorker veri köprüsü
-        self._ack_queue: queue.Queue = queue.Queue()
-        # Önce queue'yu temizle (eski / artık geçersiz veri olmasın)
-        while not self._ack_queue.empty():
-            try: self._ack_queue.get_nowait()
-            except queue.Empty: break
-        self.rx_worker.ack_queue = self._ack_queue   # şimdi aktif et
-
-        self.upload_worker = UploadWorker(self.io_mgr, self.settings, lines, self._ack_queue)
+        self.progress.setFormat(f"0/{len(packets)}")
+        self.upload_worker = UploadWorker(self.io_mgr, settings, packets)
+        self.rx_worker.ack_queue = self.upload_worker.ack_queue
+        self.upload_worker.sent.connect(self._count_upload)
         self.upload_worker.progress.connect(self._on_upload_progress)
         self.upload_worker.finished_ok.connect(self._on_upload_ok)
         self.upload_worker.finished_fail.connect(self._on_upload_fail)
         self.upload_worker.start()
-        self._insert_text(self.terminal_text, f"[*] Upload started: {len(lines)} lines\n", True)
+        self._insert_text(self.terminal_text, f"[*] Upload started: {len(packets)} lines\n", True)
 
     def _cancel_upload(self):
         if self.upload_worker and self.upload_worker.isRunning():
@@ -1365,15 +1471,26 @@ class AdvancedIDEWindow(QMainWindow):
         self.progress.setValue(cur)
         self.progress.setFormat(f"{cur}/{total}")
 
+    def _count_upload(self, count):
+        self.tx_total += count
+        self._update_statusbar()
+
+    def _finish_upload(self):
+        self.rx_worker.ack_queue = None
+        self.upload_worker.wait()
+        self.upload_worker = None
+
     def _on_upload_ok(self):
-        self.rx_worker.ack_queue = None
+        verified = self.upload_worker.settings.ack_enabled
+        self._finish_upload()
         self.progress.setValue(self.progress.maximum())
-        self._insert_text(self.terminal_text, "[*] Upload OK\n", True)
+        result = "Upload OK (ACK)" if verified else "Sent (ACK disabled)"
+        self._insert_text(self.terminal_text, f"[*] {result}\n", True)
 
-    def _on_upload_fail(self, reason: str):
-        self.rx_worker.ack_queue = None
+    def _on_upload_fail(self, reason):
+        self._finish_upload()
+        self.progress.setFormat("Upload stopped")
         self._insert_text(self.terminal_text, f"[!] Upload FAIL: {reason}\n", True)
-
     # ---- Counters ----
     def _reset_counters(self):
         self.rx_total = self.tx_total = self._rx_last = self._tx_last = 0
@@ -1392,8 +1509,9 @@ class AdvancedIDEWindow(QMainWindow):
         self._update_statusbar()
 
     def _update_statusbar(self):
-        if self.io_mgr.serial_conn and self.io_mgr.serial_conn.is_open:
-            conn = f"Serial {self.io_mgr.serial_conn.port} @ {self.io_mgr.serial_conn.baudrate}"
+        port = self.io_mgr.serial_conn
+        if port and port.is_open:
+            conn = f"Serial {port.port} @ {port.baudrate}"
         elif self.io_mgr.tcp_sock:
             conn = f"TCP {self.ip_input.text().strip()}:{self.tcp_port_input.text().strip()}"
         else:
@@ -1431,6 +1549,11 @@ class AdvancedIDEWindow(QMainWindow):
             self.terminal_text.clear()
 
     # ---- Log ----
+    def _log_failed(self, message):
+        self.logging_enabled = False
+        self.log_start_btn.setText("Start Logging")
+        QMessageBox.warning(self, "Log", message)
+
     def _select_log_file(self):
         path, _ = QFileDialog.getSaveFileName(self, "Select Log File", "", "Text (*.txt)")
         if path:
@@ -1469,14 +1592,14 @@ class AdvancedIDEWindow(QMainWindow):
                 "Kaydedilmemiş sekmeler:\n- " + "\n- ".join(modified) + "\n\nÇıkılsın mı?")
             if res != QMessageBox.StandardButton.Yes:
                 event.ignore(); return
+        self.rate_timer.stop()
         self._cancel_upload()
-        try:
-            if self.logging_enabled: self.log_writer.stop_logging()
-        except Exception: pass
-        try: self.rx_worker.stop(); self.rx_worker.wait(300)
-        except Exception: pass
-        try: self.io_mgr.disconnect()
-        except Exception: pass
+        if self.upload_worker:
+            self.upload_worker.wait()
+        self.rx_worker.stop()
+        self.rx_worker.wait()
+        self.log_writer.stop_logging()
+        self.io_mgr.disconnect()
         self.settings_mgr.save()
         super().closeEvent(event)
 
@@ -1486,6 +1609,15 @@ class AdvancedIDEWindow(QMainWindow):
 # =========================
 def main():
     app = QApplication(sys.argv)
+    if "--self-test" in sys.argv:
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            global _default_config_path
+            _default_config_path = lambda: os.path.join(directory, "test.json")
+            window = AdvancedIDEWindow()
+            window.show()
+            QTimer.singleShot(250, window.close)
+            sys.exit(app.exec())
 
     splash_path = os.path.join(os.path.dirname(__file__), "dragut.png")
     splash = None

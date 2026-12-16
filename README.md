@@ -11,6 +11,22 @@ python -m pip install PyQt6 pyserial
 python "dragut IDE.py"
 ```
 
+## 4.1.0 · 16 Aralık 2026
+
+- Dosya açma işlemi mevcut çalışmayı ayrı sekmede korur. Kaydetme başarılı olduğunda hedef dosya değiştirilir.
+- Boş ve hatalı HEX programları gönderimden önce reddedilir. Otomatik NEW cihazdaki programı siler ve kullanıcı onayı gerektirir. Cihazdaki kodu önceden yedekleyin. Yarıda kalan aktarım otomatik geri alınamaz.
+- ACK varsayılan olarak kapalıdır. Bu durumda gönderim cihazın kabulünü doğrulamaz. ACK açıksa NEW dahil her satırın yanıtı beklenir. Varsayılan yanıt Ok veya Ok. ve CRLF satır sonudur. Cihazınıza uygun ACK EOL seçin.
+- Bölünmüş UTF-8, TCP kapanışı, iptal, günlük kuyruğu ve gönderim sayacı düzeltildi.
+- Windows üzerinde yerel soketle test edildi. Fiziksel seri port ve ESP32 doğrulaması henüz yapılmadı.
+
+Testleri ve Windows derlemesini proje dizininde çalıştırabilirsiniz.
+
+```powershell
+python test_dragut.py -v
+python -m pip install pyinstaller
+python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.1.0 --add-data "dragut.png;." "dragut IDE.py"
+```
+
 ## Eski sürümler
 
 - [İlk prototipler ve Dragut 5](legacy/)
