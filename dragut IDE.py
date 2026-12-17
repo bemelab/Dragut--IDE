@@ -37,8 +37,9 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.1.1"
+VERSION = "4.2.0"
 BUILD = "2026-12-17"
+from protocol1 import Transfer
 
 
 def save_utf8(path, text):
@@ -493,7 +494,11 @@ class IOManager:
 
     def connect_serial(self, port: str, baud: int) -> None:
         self.disconnect()
-        self.serial_conn = serial.Serial(port, baud, timeout=0, write_timeout=1)
+        device = serial.Serial(None, baud, timeout=0, write_timeout=1)
+        device.dtr = device.rts = False
+        device.port = port
+        device.open()
+        self.serial_conn = device
 
     def connect_tcp(self, ip: str, port: int) -> None:
         self.disconnect()
@@ -554,6 +559,7 @@ class RXWorker(QThread):
         super().__init__()
         self.io_mgr    = io_mgr
         self._stop     = False
+        self.transfer = None
         # ack_queue: UploadWorker tarafından set edilir; RX verisi buraya da yazılır
         self.ack_queue: Optional[queue.Queue] = None
 
@@ -570,6 +576,12 @@ class RXWorker(QThread):
                 self.lost.emit(str(exc))
                 continue
             if data:
+                transfer = self.transfer
+                if transfer is not None:
+                    try:
+                        transfer.inbox.put_nowait(data)
+                    except queue.Full:
+                        transfer.overflow.set()
                 self.data_received.emit(data)
                 pending = self.ack_queue
                 if pending is not None:
@@ -837,6 +849,7 @@ class AdvancedIDEWindow(QMainWindow):
         self.hex_rx_offset = 0
         self.hex_tx_offset = 0
 
+        self.transfer = None
         self.rx_worker = RXWorker(self.io_mgr)
         self.rx_worker.data_received.connect(self._on_rx_data)
         self.rx_worker.lost.connect(self._connection_lost)
@@ -880,7 +893,8 @@ class AdvancedIDEWindow(QMainWindow):
         act(file_menu, "Save As",   "Ctrl+Shift+S", self._save_as_file)
         act(file_menu, "Close Tab", "Ctrl+W",       self._close_current_tab)
         act(cfg_menu,  "Settings",  None,           self._open_config)
-        act(tools_menu,"Upload Editor","Ctrl+U",    self._upload_editor)
+        act(tools_menu,"Verified Upload","Ctrl+U", lambda: self._protocol("Upload"))
+        act(tools_menu,"Legacy Upload", None, self._upload_editor)
         act(tools_menu,"Cancel Upload",None,        self._cancel_upload)
         tools_menu.addSeparator()
         act(tools_menu,"Send NEW",     None, lambda: self._send_command("NEW"))
@@ -897,6 +911,28 @@ class AdvancedIDEWindow(QMainWindow):
         root.setContentsMargins(8,8,8,8)
         root.setSpacing(8)
 
+        strip = QHBoxLayout()
+        root.addLayout(strip)
+        strip.addWidget(QLabel("yaZEKA  •  P1"))
+        self.protocol_buttons = []
+        for action in ("ECHO ON", "ECHO OFF", "INFO/SIZE", "CRC32", "Upload", "Download", "Verify", "Diff"):
+            label = {"Upload": "Verified Upload", "Diff": "Compare / Diff"}.get(action, action)
+            button = QPushButton(label)
+            button.clicked.connect(lambda checked=False, op=action: self._protocol(op))
+            self.protocol_buttons.append(button)
+            strip.addWidget(button)
+        self.cancel_btn = QPushButton("Cancel")
+        self.cancel_btn.clicked.connect(self._cancel_upload)
+        strip.addWidget(self.cancel_btn)
+        self.safe_connect = QCheckBox("No reset")
+        self.safe_connect.setChecked(True)
+        self.safe_connect.setToolTip("Protokol 1 için açık bırakın. Eski cihazlarda reset ayarına dönmek için kaldırın.")
+        strip.addWidget(self.safe_connect)
+        self.protocol_label = QLabel("Protocol 1 • 9600 baud • Ready. bekleyin")
+        self.protocol_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.protocol_label.setMinimumWidth(0)
+        self.protocol_label.setWordWrap(True)
+        root.addWidget(self.protocol_label)
         # ---- Top bar ----
         top = QHBoxLayout()
         top.setSpacing(6)
@@ -949,7 +985,7 @@ class AdvancedIDEWindow(QMainWindow):
         self.connect_btn.clicked.connect(self._toggle_connect)
         top.addWidget(self.connect_btn)
 
-        self.upload_btn = QPushButton("Upload")
+        self.upload_btn = QPushButton("Legacy Upload")
         self.upload_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowUp))
         self.upload_btn.clicked.connect(self._upload_editor)
         top.addWidget(self.upload_btn)
@@ -1287,6 +1323,7 @@ class AdvancedIDEWindow(QMainWindow):
         self.port_combo.setCurrentIndex(self.port_combo.findText(previous) if previous else -1)
 
     def _lock_connection(self, locked):
+        self.safe_connect.setEnabled(not locked)
         for field in (self.mode_combo, self.port_combo, self.baud_combo, self.refresh_btn,
                       self.ip_input, self.tcp_port_input):
             field.setEnabled(not locked)
@@ -1314,7 +1351,7 @@ class AdvancedIDEWindow(QMainWindow):
                     raise ValueError("Seri port seçin")
                 baud = int(self.baud_combo.currentText())
                 self.io_mgr.connect_serial(port, baud)
-                if self.settings.esp32_reset_on_monitor_start:
+                if not self.safe_connect.isChecked() and self.settings.esp32_reset_on_monitor_start:
                     self._esp32_reset()
             else:
                 self.io_mgr.connect_tcp(self.ip_input.text().strip(),
@@ -1341,7 +1378,7 @@ class AdvancedIDEWindow(QMainWindow):
             self._insert_text(self.terminal_text, f"[!] {message}\n", True)
 
     def _upload_busy(self):
-        if self.upload_worker is not None:
+        if self.transfer is not None or self.upload_worker is not None:
             self.statusBar().showMessage("Upload in progress", 1500)
             return True
         return False
@@ -1400,8 +1437,8 @@ class AdvancedIDEWindow(QMainWindow):
         self.rx_total += len(data)
 
         hex_lines, self.hex_rx_offset = hex_dump_lines(data, self.hex_rx_offset)
-        for ln in hex_lines:
-            self._insert_text(self.hex_rx, ln + "\n", self.settings.terminal_autoscroll)
+        if hex_lines:
+            self._insert_text(self.hex_rx, "\n".join(hex_lines) + "\n", self.settings.terminal_autoscroll)
 
         decoded = self._decoder.decode(data)
         text    = decoded
@@ -1492,7 +1529,78 @@ class AdvancedIDEWindow(QMainWindow):
         self.upload_worker.start()
         self._insert_text(self.terminal_text, f"[*] Upload started: {len(packets)} lines\n", True)
 
+    def _protocol_note(self, text):
+        self.protocol_label.setText(text)
+        self.protocol_label.setToolTip(text)
+        self._insert_text(self.terminal_text, "[P1] " + text + "\n", True)
+
+    def _protocol(self, action):
+        if self._upload_busy():
+            return
+        port = self.io_mgr.serial_conn
+        if not port or not port.is_open or port.baudrate != 9600 or (
+                port.port != self.port_combo.currentText() or self.baud_combo.currentText() != "9600"):
+            self._protocol_note("Protokol 1 için 9600 baud seri bağlantı açın.")
+            return
+        tab = self._current_tab()
+        if action == "Upload":
+            answer = QMessageBox.question(self, "Verified Upload",
+                f"{port.port} • {tab.title()}\nKart Ready. durumunda olmalı. Yedek alındıktan sonra "
+                "farklı program değiştirilecek ve değişkenler temizlenecek. Devam?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        worker = Transfer(self.io_mgr, action, tab.editor.toPlainText(), tab.file_path)
+        worker.sent.connect(self._count_upload)
+        worker.progress.connect(self._on_upload_progress)
+        worker.status.connect(self._protocol_note)
+        worker.finished.connect(self._protocol_done)
+        self.transfer = self.rx_worker.transfer = worker
+        for button in self.protocol_buttons + [self.connect_btn, self.upload_btn]:
+            button.setEnabled(False)
+        self.progress.setRange(0, 0)
+        self.progress.setFormat(action)
+        self._protocol_note(f"{port.port} • {action}")
+        worker.start()
+
+    def _protocol_done(self):
+        worker = self.transfer
+        self.transfer = self.rx_worker.transfer = None
+        for button in self.protocol_buttons + [self.connect_btn, self.upload_btn]:
+            button.setEnabled(True)
+        self.progress.setRange(0, 1)
+        self.progress.setValue(0 if worker.error or worker.diff else 1)
+        self.progress.setFormat("Error" if worker.error else "Different" if worker.diff else "Done")
+        if worker.download is not None:
+            self._new_tab()
+            tab = self._current_tab()
+            tab.editor.setPlainText(worker.download)
+            tab.editor.document().setModified(True)
+            self._refresh_tab_titles()
+        if worker.diff:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Compare • − cihaz / + editör (işlem başlangıcı)")
+            layout = QVBoxLayout(dialog)
+            view = QPlainTextEdit()
+            view.setReadOnly(True)
+            view.setPlainText(worker.diff)
+            layout.addWidget(view)
+            dialog.resize(760, 480)
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            dialog.show()
+        note = worker.result
+        if worker.error:
+            note += " • Hata: " + worker.error
+        if worker.backup:
+            note += " • Yedek: " + str(worker.backup)
+        self._protocol_note(note.strip(" •"))
+        worker.deleteLater()
+
     def _cancel_upload(self):
+        if self.transfer is not None:
+            self.transfer.cancel()
+            self._protocol_note("İptal • bağlantı durumu geri yükleniyor")
         if self.upload_worker and self.upload_worker.isRunning():
             self.upload_worker.cancel()
 
@@ -1613,6 +1721,10 @@ class AdvancedIDEWindow(QMainWindow):
 
     # ---- Close ----
     def closeEvent(self, event):
+        if self.transfer is not None:
+            self._cancel_upload()
+            event.ignore()
+            return
         modified = [self.tabs.widget(i).title()
                     for i in range(self.tabs.count())
                     if isinstance(self.tabs.widget(i), EditorTab)
