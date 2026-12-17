@@ -50,30 +50,42 @@ class Stability(unittest.TestCase):
         self.assertEqual(self.tab.file_path, "old")
         self.assertTrue(self.tab.is_modified())
 
-    def test_preflight(self):
-        self.w.settings.esp32_reset_before_upload = True
-        with patch.object(self.w.io_mgr, "is_connected", return_value=True), \
-                patch.object(self.w.io_mgr, "write") as write, \
-                patch.object(self.w, "_esp32_reset") as reset, \
-                patch.object(d.QMessageBox, "warning") as warn:
-            for text in ["", " \n", "41\nZZ"]:
-                self.w.settings.send_mode = "HEX"
-                self.tab.editor.setPlainText(text)
-                self.w._upload_editor()
-            self.assertEqual(warn.call_count, 3)
-            reset.assert_not_called()
-            write.assert_not_called()
+    def test_single_upload(self):
+        buttons = [b for b in self.w.findChildren(d.QPushButton) if "Upload" in b.text()]
+        self.assertEqual([b.text() for b in buttons], ["Upload"])
+        with patch.object(self.w, "_protocol") as action:
+            buttons[0].click()
+            action.assert_called_once_with("Upload")
+        self.assertFalse(hasattr(d, "UploadWorker"))
+
+    def test_terminal(self):
+        s = self.w.settings
+        s.eol = "CRLF"
+        self.assertEqual(d.build_payload_from_line("RUN", s), b"RUN\r\n")
+        s.send_mode = "HEX"
+        s.eol = "Custom"
+        s.custom_eol = "0x03"
+        self.assertEqual(d.build_payload_from_line("41 42", s), b"AB\x03")
+
+    def test_preferences(self):
+        path = self.root / "old.json"
+        path.write_text('{"ack_enabled":true,"default_baud":19200}')
+        mgr = d.SettingsManager(str(path))
+        self.assertEqual(mgr.load().default_baud, 19200)
+        self.assertFalse(hasattr(mgr.settings, "ack_enabled"))
+        mgr.save()
+        self.assertTrue(d.json.loads(path.read_text())["ack_enabled"])
 
     def test_settings(self):
         dlg = d.ConfigDialog(self.w, self.w.settings)
         dlg.send_mode.setCurrentText("HEX")
-        dlg.delay_ms.setText("abc")
+        dlg.term_max_lines.setText("abc")
         with self.assertRaises(ValueError):
             dlg.apply_to_settings()
         self.assertEqual(self.w.settings.send_mode, "ASCII")
-        dlg.delay_ms.setText("25")
+        dlg.term_max_lines.setText("2500")
         dlg.apply_to_settings()
-        self.assertEqual(self.w.settings.delay_ms, 25)
+        self.assertEqual(self.w.settings.terminal_max_lines, 2500)
 
     def test_stream(self):
         for byte in "çğ\r\nü".encode():
@@ -100,78 +112,6 @@ class Stability(unittest.TestCase):
             self.w.log_writer.stop_logging()
             self.assertEqual(path.read_text(), label * 500)
 
-    def worker(self):
-        return d.UploadWorker(Mock(), d.Settings(ack_enabled=True, ack_timeout_ms=80), [b"A"])
-
-    def test_ack(self):
-        worker = self.worker()
-        for data in [b"O", b"k.\r", b"\n"]:
-            worker.ack_queue.put(data)
-        worker._wait_for_ack()
-        for data in [b"NOT OK\r\n", b"token\r\n", b"ok"]:
-            worker.ack_queue.put(data)
-            start = time.monotonic()
-            with self.assertRaises(OSError):
-                worker._wait_for_ack()
-            self.assertLess(time.monotonic() - start, 0.5)
-
-    def test_new_failure(self):
-        worker = self.worker()
-        worker.io_mgr.write.side_effect = OSError("failed")
-        errors = []
-        worker.finished_fail.connect(errors.append)
-        worker.run()
-        self.assertEqual(errors, ["failed"])
-        worker.io_mgr.write.assert_called_once_with(b"NEW\r\n")
-
-    def test_cancel(self):
-        worker = self.worker()
-        worker.cancel()
-        worker.run()
-        worker.io_mgr.write.assert_not_called()
-
-    def test_decline_new(self):
-        self.tab.editor.setPlainText("10 END")
-        with patch.object(self.w.io_mgr, "is_connected", return_value=True), \
-                patch.object(self.w.io_mgr, "write") as write, \
-                patch.object(d.QMessageBox, "question", return_value=d.QMessageBox.StandardButton.No):
-            self.w._upload_editor()
-            write.assert_not_called()
-            self.assertIsNone(self.w.upload_worker)
-
-    def test_unverified(self):
-        w = self.w
-        w.settings.send_new_before_upload = False
-        self.tab.editor.setPlainText("10 END")
-        with patch.object(w.io_mgr, "is_connected", return_value=True), \
-                patch.object(w.io_mgr, "write") as write:
-            w._upload_editor()
-            self.assertIsNone(w.rx_worker.ack_queue)
-            self.assertTrue(w.upload_worker.wait(1000))
-            app.processEvents()
-            write.assert_called_once_with(b"10 END\r\n")
-            self.assertIn("ACK disabled", w.terminal_text.toPlainText())
-
-    def test_missing_new_ack(self):
-        worker = self.worker()
-        errors = []
-        worker.finished_fail.connect(errors.append)
-        worker.run()
-        worker.io_mgr.write.assert_called_once_with(b"NEW\r\n")
-        self.assertEqual(errors, ["ACK zaman aşımı"])
-
-    def test_cancel_during_delay(self):
-        worker = d.UploadWorker(Mock(), d.Settings(send_new_before_upload=False,
-            delay_enabled=True, delay_ms=60000), [b"a", b"b"])
-        worker.start()
-        for _ in range(100):
-            if worker.io_mgr.write.called:
-                break
-            time.sleep(0.01)
-        worker.cancel()
-        self.assertTrue(worker.wait(1000))
-        worker.io_mgr.write.assert_called_once_with(b"a")
-
     def test_port_lock(self):
         w = self.w
         w.rx_worker.stop()
@@ -189,55 +129,12 @@ class Stability(unittest.TestCase):
         self.assertFalse(w.baud_combo.isEnabled())
         self.assertEqual(w.settings.last_port, "COM3")
         w.port_combo.setCurrentText("COM2")
-        with patch.object(d.QMessageBox, "warning") as warn:
-            w._upload_editor()
-            warn.assert_called_once()
+        w._protocol("Upload")
+        self.assertIsNone(w.transfer)
+        self.assertIn("9600", w.protocol_label.text())
         device.write.assert_not_called()
         w._disconnect()
         self.assertTrue(w.port_combo.isEnabled())
-
-    def test_ready_handshake(self):
-        w = self.w
-        w.rx_worker.stop()
-        w.rx_worker.wait()
-        w.port_combo.addItem("COM3")
-        w.port_combo.setCurrentText("COM3")
-        w.baud_combo.setCurrentText("9600")
-        device = Mock(port="COM3", baudrate=9600, is_open=True)
-        w.io_mgr.serial_conn = device
-        self.tab.editor.setPlainText("112 PRINT 1\n113 END")
-        def echo(data):
-            w.rx_worker.ack_queue.put(data + b"Rea")
-            w.rx_worker.ack_queue.put(b"dy.\r\n")
-            return len(data)
-        device.write.side_effect = echo
-        with patch.object(d.QMessageBox, "question", return_value=d.QMessageBox.StandardButton.Yes):
-            w._upload_editor()
-        self.assertTrue(w.upload_worker.wait(1500))
-        app.processEvents()
-        self.assertEqual(device.write.call_count, 3)
-        self.assertIn("Upload OK (ACK)", w.terminal_text.toPlainText())
-
-    def test_end_to_end(self):
-        w = self.w
-        w.settings.ack_enabled = True
-        self.tab.editor.setPlainText("10 END")
-        a, b = socket.socketpair()
-        a.setblocking(False)
-        b.settimeout(2)
-        self.addCleanup(b.close)
-        w.io_mgr.tcp_sock = a
-        with patch.object(d.QMessageBox, "question", return_value=d.QMessageBox.StandardButton.Yes):
-            w._upload_editor()
-        w._send_command("RUN")
-        with b.makefile("rb") as reader:
-            for packet in (b"NEW\r\n", b"10 END\r\n"):
-                self.assertEqual(reader.readline(), packet)
-                b.sendall(b"Ok.\r\n")
-        self.assertTrue(w.upload_worker.wait(2000))
-        app.processEvents()
-        self.assertEqual(w.tx_total, 13)
-        self.assertIn("Upload OK (ACK)", w.terminal_text.toPlainText())
 
 
 if __name__ == "__main__":

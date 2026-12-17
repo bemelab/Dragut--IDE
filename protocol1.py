@@ -171,7 +171,7 @@ class Transfer(QThread):
         self.status.emit("ECHO sorgulanıyor")
         state = self.request(b"ECHO")
         if state not in (b"ECHO\nECHO ON\n", b"ECHO OFF\n"):
-            raise RuntimeError("ECHO desteklenmiyor. Eski cihaz için Legacy Upload kullanın.")
+            raise RuntimeError("ECHO yanıtı geçersiz. Protokol 1 ve Ready. durumunu kontrol edin.")
         enabled = state.endswith(b"ON\n")
         if action in ("ECHO ON", "ECHO OFF"):
             if enabled != (action == "ECHO ON"):
@@ -182,7 +182,7 @@ class Transfer(QThread):
                 self.expect(b"ECHO OFF", b"ECHO OFF\nECHO OFF")
             info = self.request(b"INFO")
             if b" PROTOCOL 1 " not in info:
-                raise ValueError("Protokol 1 bulunamadı. Otomatik eski yükleme yapılmadı.")
+                raise ValueError("Protokol 1 bulunamadı. İşlem durduruldu.")
             if action == "INFO/SIZE":
                 return (info + self.request(b"SIZE")).decode().strip()
             if action == "CRC32":

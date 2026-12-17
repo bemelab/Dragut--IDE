@@ -1,11 +1,7 @@
 # Project: Dragut IDE
 # Programmer: bemelab
 # First Git commit: 2026-02-16 16:44:08 UTC+03:00 (63c6d44)
-# ============================================================
-# Advanced IDE (ESP32-friendly)
-# Version : 4.0d15
-# Build   : 2026-02-26 10:38 (+03:00 Europe/Istanbul)
-# ============================================================
+
 
 import sys
 import os
@@ -40,7 +36,7 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.2.0"
+VERSION = "4.2.1"
 BUILD = "2026-12-17"
 from protocol1 import Transfer
 
@@ -68,20 +64,12 @@ def _default_config_path() -> str:
 class Settings:
     default_mode: str        = "Serial"
     last_port: str = ""
-    default_baud: int        = 115200
+    default_baud: int        = 9600
     default_tcp_ip: str      = "127.0.0.1"
     default_tcp_port: int    = 9000
     send_mode: str           = "ASCII"
     eol: str                 = "CRLF"
     custom_eol: str          = r"\n"
-    per_line_upload: bool    = True
-    delay_enabled: bool      = False
-    delay_ms: int            = 0
-    ack_enabled: bool        = False
-    ack_text: str            = "ok"
-    ack_timeout_ms: int      = 1000
-    ack_eol: str             = "CRLF"
-    ack_custom_eol: str      = r"\n"
     terminal_view: str       = "Text"
     terminal_timestamp: bool = False
     terminal_autoscroll: bool= True
@@ -89,19 +77,16 @@ class Settings:
     normalize_crlf_for_display: bool = True
     terminal_max_lines: int  = 6000
     terminal_prune_lines: int= 1200
-    esp32_toggle_dtr_rts_on_connect: bool = False
     esp32_reset_on_monitor_start: bool    = True
-    esp32_reset_before_upload: bool       = False
-    esp32_reset_method: str  = "DTR/RTS"
     default_language: str    = "BASIC"
     custom_keywords: str     = ""
     theme: str               = "Dark"
-    send_new_before_upload: bool = True   # NEW: auto-send NEW before upload
 
 
 class SettingsManager:
     def __init__(self, path: Optional[str] = None):
         self.path = path or _default_config_path()
+        self._other = {}
         self.settings = Settings()
 
     def load(self) -> Settings:
@@ -111,6 +96,7 @@ class SettingsManager:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             base = asdict(Settings())
+            self._other = {k: v for k, v in data.items() if k not in base}
             base.update({k: v for k, v in data.items()
                          if k in base and type(v) is type(base[k])})
             self.settings = Settings(**base)
@@ -121,7 +107,7 @@ class SettingsManager:
 
     def save(self) -> None:
         try:
-            save_utf8(self.path, json.dumps(asdict(self.settings), indent=2, ensure_ascii=False))
+            save_utf8(self.path, json.dumps({**self._other, **asdict(self.settings)}, indent=2, ensure_ascii=False))
         except OSError as exc:
             QMessageBox.warning(None, "Settings", str(exc))
 
@@ -358,14 +344,6 @@ class ConfigDialog(QDialog):
         self.send_mode    = QComboBox(); self.send_mode.addItems(["ASCII","HEX"])
         self.eol          = QComboBox(); self.eol.addItems(["None","CR","LF","CRLF","Custom"])
         self.custom_eol   = QLineEdit()
-        self.delay_enabled = QCheckBox("Enable delay between lines")
-        self.delay_ms     = QLineEdit()
-        self.ack_enabled  = QCheckBox("Wait for ACK")
-        self.ack_text     = QLineEdit()
-        self.ack_timeout  = QLineEdit()
-        self.ack_eol      = QComboBox(); self.ack_eol.addItems(["None","CR","LF","CRLF","Custom"])
-        self.ack_custom_eol = QLineEdit()
-        self.send_new_before_upload = QCheckBox("Send NEW before upload (clears old program)")
         self.terminal_view = QComboBox(); self.terminal_view.addItems(["Text","Hex","Both"])
         self.terminal_timestamp  = QCheckBox("Timestamp")
         self.terminal_autoscroll = QCheckBox("Auto scroll")
@@ -374,21 +352,11 @@ class ConfigDialog(QDialog):
         self.term_max_lines   = QLineEdit()
         self.default_language = QComboBox(); self.default_language.addItems(["BASIC","ASM","C","Custom"])
         self.custom_keywords  = QLineEdit()
-        self.esp32_toggle_dtr = QCheckBox("ESP32: Toggle DTR/RTS on connect")
         self.esp32_reset_mon  = QCheckBox("ESP32: Reset on monitor start")
-        self.esp32_reset_up   = QCheckBox("ESP32: Reset before upload")
 
         layout.addRow("Send Mode:", self.send_mode)
         layout.addRow("Line Ending:", self.eol)
         layout.addRow("Custom EOL:", self.custom_eol)
-        layout.addRow(self.delay_enabled)
-        layout.addRow("Delay (ms):", self.delay_ms)
-        layout.addRow(self.ack_enabled)
-        layout.addRow("ACK Text:", self.ack_text)
-        layout.addRow("ACK Timeout (ms):", self.ack_timeout)
-        layout.addRow("ACK EOL:", self.ack_eol)
-        layout.addRow("ACK Custom EOL:", self.ack_custom_eol)
-        layout.addRow(self.send_new_before_upload)
         layout.addRow("Text tab view:", self.terminal_view)
         layout.addRow(self.terminal_timestamp)
         layout.addRow(self.terminal_autoscroll)
@@ -397,9 +365,7 @@ class ConfigDialog(QDialog):
         layout.addRow("Terminal max lines:", self.term_max_lines)
         layout.addRow("Default Language:", self.default_language)
         layout.addRow("Custom keywords:", self.custom_keywords)
-        layout.addRow(self.esp32_toggle_dtr)
         layout.addRow(self.esp32_reset_mon)
-        layout.addRow(self.esp32_reset_up)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -408,26 +374,16 @@ class ConfigDialog(QDialog):
 
         self._load()
         self.eol.currentIndexChanged.connect(self._toggle_custom)
-        self.ack_eol.currentIndexChanged.connect(self._toggle_custom)
         self._toggle_custom()
 
     def _toggle_custom(self):
         self.custom_eol.setEnabled(self.eol.currentText() == "Custom")
-        self.ack_custom_eol.setEnabled(self.ack_eol.currentText() == "Custom")
 
     def _load(self):
         s = self.settings
         self.send_mode.setCurrentText(s.send_mode)
         self.eol.setCurrentText(s.eol)
         self.custom_eol.setText(s.custom_eol)
-        self.delay_enabled.setChecked(s.delay_enabled)
-        self.delay_ms.setText(str(s.delay_ms))
-        self.ack_enabled.setChecked(s.ack_enabled)
-        self.ack_text.setText(s.ack_text)
-        self.ack_timeout.setText(str(s.ack_timeout_ms))
-        self.ack_eol.setCurrentText(s.ack_eol)
-        self.ack_custom_eol.setText(s.ack_custom_eol)
-        self.send_new_before_upload.setChecked(s.send_new_before_upload)
         self.terminal_view.setCurrentText(s.terminal_view)
         self.terminal_timestamp.setChecked(s.terminal_timestamp)
         self.terminal_autoscroll.setChecked(s.terminal_autoscroll)
@@ -436,9 +392,7 @@ class ConfigDialog(QDialog):
         self.term_max_lines.setText(str(s.terminal_max_lines))
         self.default_language.setCurrentText(s.default_language)
         self.custom_keywords.setText(s.custom_keywords)
-        self.esp32_toggle_dtr.setChecked(s.esp32_toggle_dtr_rts_on_connect)
         self.esp32_reset_mon.setChecked(s.esp32_reset_on_monitor_start)
-        self.esp32_reset_up.setChecked(s.esp32_reset_before_upload)
 
     def accept(self):
         try:
@@ -453,14 +407,6 @@ class ConfigDialog(QDialog):
         s.send_mode      = self.send_mode.currentText()
         s.eol            = self.eol.currentText()
         s.custom_eol     = self.custom_eol.text()
-        s.delay_enabled  = self.delay_enabled.isChecked()
-        s.delay_ms       = int(self.delay_ms.text() or "0")
-        s.ack_enabled    = self.ack_enabled.isChecked()
-        s.ack_text       = self.ack_text.text()
-        s.ack_timeout_ms = int(self.ack_timeout.text() or "1000")
-        s.ack_eol        = self.ack_eol.currentText()
-        s.ack_custom_eol = self.ack_custom_eol.text()
-        s.send_new_before_upload = self.send_new_before_upload.isChecked()
         s.terminal_view  = self.terminal_view.currentText()
         s.terminal_timestamp  = self.terminal_timestamp.isChecked()
         s.terminal_autoscroll = self.terminal_autoscroll.isChecked()
@@ -469,16 +415,11 @@ class ConfigDialog(QDialog):
         s.terminal_max_lines  = int(self.term_max_lines.text() or "6000")
         s.default_language    = self.default_language.currentText()
         s.custom_keywords     = self.custom_keywords.text()
-        s.esp32_toggle_dtr_rts_on_connect = self.esp32_toggle_dtr.isChecked()
         s.esp32_reset_on_monitor_start    = self.esp32_reset_mon.isChecked()
-        s.esp32_reset_before_upload       = self.esp32_reset_up.isChecked()
-        if not (0 <= s.delay_ms <= 60000 and 1 <= s.ack_timeout_ms <= 60000
-                and 500 <= s.terminal_max_lines <= 1000000):
-            raise ValueError("Delay 0–60000 ms, ACK 1–60000 ms, terminal 500–1000000")
+        if not 500 <= s.terminal_max_lines <= 1000000:
+            raise ValueError("Terminal: 500–1000000")
         if s.eol == "Custom" and not parse_custom_char(s.custom_eol):
             raise ValueError("Custom EOL boş olamaz")
-        if s.ack_enabled and s.ack_eol == "Custom" and not parse_custom_char(s.ack_custom_eol):
-            raise ValueError("ACK EOL boş olamaz")
         self.settings.__dict__.update(vars(s))
 
 
@@ -563,8 +504,6 @@ class RXWorker(QThread):
         self.io_mgr    = io_mgr
         self._stop     = False
         self.transfer = None
-        # ack_queue: UploadWorker tarafından set edilir; RX verisi buraya da yazılır
-        self.ack_queue: Optional[queue.Queue] = None
 
     def stop(self): self._stop = True
 
@@ -586,12 +525,6 @@ class RXWorker(QThread):
                     except queue.Full:
                         transfer.overflow.set()
                 self.data_received.emit(data)
-                pending = self.ack_queue
-                if pending is not None:
-                    try:
-                        pending.put_nowait(data)
-                    except queue.Full:
-                        pending.overflow.set()
             else:
                 time.sleep(0.01)
 
@@ -661,15 +594,6 @@ def parse_custom_char(s: str) -> bytes:
     if len(s) == 1: return s.encode("latin-1", errors="replace")
     raise ValueError("Custom EOL formatı geçersiz")
 
-def ack_eol_bytes(settings: Settings) -> bytes:
-    e = settings.ack_eol or "None"
-    if e == "CR":   return b"\r"
-    if e == "LF":   return b"\n"
-    if e == "CRLF": return b"\r\n"
-    if e == "Custom":
-        try: return parse_custom_char(settings.ack_custom_eol)
-        except Exception: return b""
-    return b""
 
 def build_payload_from_line(line: str, settings: Settings) -> bytes:
     if settings.send_mode == "ASCII":
@@ -692,116 +616,6 @@ def build_payload_from_line(line: str, settings: Settings) -> bytes:
 
 def bytes_to_hex(data: bytes) -> str:
     return " ".join(f"{b:02X}" for b in data)
-
-
-# =========================
-# Upload Worker
-# =========================
-def prepare_upload(text, settings):
-    packets = []
-    for number, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            packets.append(build_payload_from_line(line, settings))
-        except ValueError as exc:
-            raise ValueError(f"Satır {number}: {exc}") from exc
-    if not packets:
-        raise ValueError("Gönderilecek program boş")
-    if settings.ack_enabled:
-        if settings.ack_eol != "None" and not ack_eol_bytes(settings):
-            raise ValueError("Geçersiz ACK EOL")
-        if not 1 <= settings.ack_timeout_ms <= 60000:
-            raise ValueError("Geçersiz ACK süresi")
-    if settings.delay_enabled and not 0 <= settings.delay_ms <= 60000:
-        raise ValueError("Geçersiz gecikme")
-    return packets
-
-
-class UploadWorker(QThread):
-    progress = pyqtSignal(int, int)
-    sent = pyqtSignal(int)
-    finished_ok = pyqtSignal()
-    finished_fail = pyqtSignal(str)
-
-    def __init__(self, io_mgr, settings, packets):
-        super().__init__()
-        self.io_mgr = io_mgr
-        self.settings = replace(settings)
-        self.packets = packets
-        self.cancelled = threading.Event()
-        self.ack_queue = None
-        if settings.ack_enabled:
-            self.ack_queue = queue.Queue(maxsize=256)
-            self.ack_queue.overflow = threading.Event()
-
-    def cancel(self):
-        self.cancelled.set()
-
-    def pause(self, seconds=0):
-        if self.cancelled.wait(seconds):
-            raise InterruptedError("Upload cancelled")
-
-    def _wait_for_ack(self):
-        s = self.settings
-        expected = (s.ack_text.strip() or "ok").encode().lower()
-        delimiter = ack_eol_bytes(s)
-        deadline = time.monotonic() + s.ack_timeout_ms / 1000
-        buf = b""
-        while True:
-            self.pause()
-            if self.ack_queue.overflow.is_set():
-                raise IOError("ACK kuyruğu doldu")
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("ACK zaman aşımı")
-            try:
-                buf += self.ack_queue.get(timeout=min(0.02, remaining))
-            except queue.Empty:
-                continue
-            if len(buf) > 65536:
-                raise IOError("ACK çok uzun")
-            frames = buf.split(delimiter) if delimiter else [buf]
-            buf = frames.pop() if delimiter else buf
-            for frame in frames:
-                value = frame.strip().lower()
-                if value == expected or (expected == b"ok" and value == b"ok."):
-                    return
-                if value.startswith((b"error", b"not ok", b"nok", b"fail")):
-                    raise IOError(frame.decode(errors="replace"))
-
-    def send_packet(self, packet):
-        self.pause()
-        if self.ack_queue is not None:
-            for _ in range(self.ack_queue.maxsize):
-                try:
-                    self.ack_queue.get_nowait()
-                except queue.Empty:
-                    break
-        self.io_mgr.write(packet)
-        self.sent.emit(len(packet))
-        if self.ack_queue is not None:
-            self._wait_for_ack()
-
-    def run(self):
-        try:
-            if not self.packets:
-                raise ValueError("Boş program")
-            s = self.settings
-            if s.send_new_before_upload:
-                self.send_packet(b"NEW\r\n")
-                if not s.ack_enabled:
-                    self.pause(0.4)
-            for i, packet in enumerate(self.packets, 1):
-                self.send_packet(packet)
-                self.progress.emit(i, len(self.packets))
-                if s.delay_enabled and i < len(self.packets):
-                    self.pause(s.delay_ms / 1000)
-            self.pause()
-            self.finished_ok.emit()
-        except Exception as exc:
-            self.finished_fail.emit(str(exc))
-
 
 
 # =========================
@@ -844,7 +658,6 @@ class AdvancedIDEWindow(QMainWindow):
         self.settings     = self.settings_mgr.load()
 
         self.io_mgr        = IOManager()
-        self.upload_worker: Optional[UploadWorker] = None
 
         self.rx_total = 0;  self.tx_total = 0
         self._rx_last = 0;  self._tx_last = 0
@@ -896,8 +709,7 @@ class AdvancedIDEWindow(QMainWindow):
         act(file_menu, "Save As",   "Ctrl+Shift+S", self._save_as_file)
         act(file_menu, "Close Tab", "Ctrl+W",       self._close_current_tab)
         act(cfg_menu,  "Settings",  None,           self._open_config)
-        act(tools_menu,"Verified Upload","Ctrl+U", lambda: self._protocol("Upload"))
-        act(tools_menu,"Legacy Upload", None, self._upload_editor)
+        act(tools_menu,"Upload","Ctrl+U", lambda: self._protocol("Upload"))
         act(tools_menu,"Cancel Upload",None,        self._cancel_upload)
         tools_menu.addSeparator()
         act(tools_menu,"Send NEW",     None, lambda: self._send_command("NEW"))
@@ -919,7 +731,7 @@ class AdvancedIDEWindow(QMainWindow):
         strip.addWidget(QLabel("yaZEKA  •  P1"))
         self.protocol_buttons = []
         for action in ("ECHO ON", "ECHO OFF", "INFO/SIZE", "CRC32", "Upload", "Download", "Verify", "Diff"):
-            label = {"Upload": "Verified Upload", "Diff": "Compare / Diff"}.get(action, action)
+            label = "Compare / Diff" if action == "Diff" else action
             button = QPushButton(label)
             button.clicked.connect(lambda checked=False, op=action: self._protocol(op))
             self.protocol_buttons.append(button)
@@ -929,7 +741,7 @@ class AdvancedIDEWindow(QMainWindow):
         strip.addWidget(self.cancel_btn)
         self.safe_connect = QCheckBox("No reset")
         self.safe_connect.setChecked(True)
-        self.safe_connect.setToolTip("Protokol 1 için açık bırakın. Eski cihazlarda reset ayarına dönmek için kaldırın.")
+        self.safe_connect.setToolTip("Bağlantı sırasında kartın sıfırlanmasını önler. RAM içeriğini korumak için açık bırakın.")
         strip.addWidget(self.safe_connect)
         self.protocol_label = QLabel("Protocol 1 • 9600 baud • Ready. bekleyin")
         self.protocol_label.setTextFormat(Qt.TextFormat.PlainText)
@@ -987,11 +799,6 @@ class AdvancedIDEWindow(QMainWindow):
         self.connect_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
         self.connect_btn.clicked.connect(self._toggle_connect)
         top.addWidget(self.connect_btn)
-
-        self.upload_btn = QPushButton("Legacy Upload")
-        self.upload_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_ArrowUp))
-        self.upload_btn.clicked.connect(self._upload_editor)
-        top.addWidget(self.upload_btn)
 
         top.addWidget(self._vsep())
 
@@ -1381,7 +1188,7 @@ class AdvancedIDEWindow(QMainWindow):
             self._insert_text(self.terminal_text, f"[!] {message}\n", True)
 
     def _upload_busy(self):
-        if self.transfer is not None or self.upload_worker is not None:
+        if self.transfer is not None:
             self.statusBar().showMessage("Upload in progress", 1500)
             return True
         return False
@@ -1487,51 +1294,6 @@ class AdvancedIDEWindow(QMainWindow):
             self._insert_text(self.terminal_text, f"[!] Send error: {e}\n", True)
 
     # ---- Upload ----
-    def _upload_editor(self):
-        if not self.io_mgr.is_connected():
-            QMessageBox.information(self, "Not connected", "Önce bağlan."); return
-        if self._upload_busy(): return
-        tab = self._current_tab()
-        if not tab: return
-        settings = replace(self.settings)
-        text = tab.editor.toPlainText()
-        port = self.io_mgr.serial_conn
-        if port is not None:
-            if (self.mode_combo.currentText() != "Serial" or
-                    self.port_combo.currentText() != port.port or
-                    self.baud_combo.currentText() != str(port.baudrate)):
-                QMessageBox.warning(self, "Upload", "Port değişti. Bağlantıyı yeniden kurun.")
-                return
-            if (port.baudrate == 9600 and settings.send_mode == "ASCII"
-                    and not settings.ack_enabled and re.match(r"\s*\d+\s+", text)):
-                settings = replace(settings, ack_enabled=True, ack_text="Ready.",
-                                   ack_eol="CRLF", ack_timeout_ms=3000)
-                self._insert_text(self.terminal_text, "[*] yaZEKA BASIC: ACK Ready. (3000 ms)\n", True)
-        try:
-            packets = prepare_upload(text, settings)
-        except ValueError as exc:
-            QMessageBox.warning(self, "Upload", str(exc))
-            return
-        if settings.send_new_before_upload:
-            answer = QMessageBox.question(self, "Upload",
-                f"{port.port if port else self.ip_input.text()} — NEW cihazdaki programı silecek. Devam edilsin mi?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No)
-            if answer != QMessageBox.StandardButton.Yes: return
-        if settings.esp32_reset_before_upload:
-            self._esp32_reset()
-        self.progress.setMaximum(len(packets))
-        self.progress.setValue(0)
-        self.progress.setFormat(f"0/{len(packets)}")
-        self.upload_worker = UploadWorker(self.io_mgr, settings, packets)
-        self.rx_worker.ack_queue = self.upload_worker.ack_queue
-        self.upload_worker.sent.connect(self._count_upload)
-        self.upload_worker.progress.connect(self._on_upload_progress)
-        self.upload_worker.finished_ok.connect(self._on_upload_ok)
-        self.upload_worker.finished_fail.connect(self._on_upload_fail)
-        self.upload_worker.start()
-        self._insert_text(self.terminal_text, f"[*] Upload started: {len(packets)} lines\n", True)
-
     def _protocol_note(self, text):
         self.protocol_label.setText(text)
         self.protocol_label.setToolTip(text)
@@ -1547,7 +1309,7 @@ class AdvancedIDEWindow(QMainWindow):
             return
         tab = self._current_tab()
         if action == "Upload":
-            answer = QMessageBox.question(self, "Verified Upload",
+            answer = QMessageBox.question(self, "Upload",
                 f"{port.port} • {tab.title()}\nKart Ready. durumunda olmalı. Yedek alındıktan sonra "
                 "farklı program değiştirilecek ve değişkenler temizlenecek. Devam?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1560,7 +1322,7 @@ class AdvancedIDEWindow(QMainWindow):
         worker.status.connect(self._protocol_note)
         worker.finished.connect(self._protocol_done)
         self.transfer = self.rx_worker.transfer = worker
-        for button in self.protocol_buttons + [self.connect_btn, self.upload_btn]:
+        for button in self.protocol_buttons + [self.connect_btn]:
             button.setEnabled(False)
         self.progress.setRange(0, 0)
         self.progress.setFormat(action)
@@ -1570,7 +1332,7 @@ class AdvancedIDEWindow(QMainWindow):
     def _protocol_done(self):
         worker = self.transfer
         self.transfer = self.rx_worker.transfer = None
-        for button in self.protocol_buttons + [self.connect_btn, self.upload_btn]:
+        for button in self.protocol_buttons + [self.connect_btn]:
             button.setEnabled(True)
         self.progress.setRange(0, 1)
         self.progress.setValue(0 if worker.error or worker.diff else 1)
@@ -1604,8 +1366,6 @@ class AdvancedIDEWindow(QMainWindow):
         if self.transfer is not None:
             self.transfer.cancel()
             self._protocol_note("İptal • bağlantı durumu geri yükleniyor")
-        if self.upload_worker and self.upload_worker.isRunning():
-            self.upload_worker.cancel()
 
     def _on_upload_progress(self, cur: int, total: int):
         self.progress.setMaximum(max(1, total))
@@ -1616,22 +1376,6 @@ class AdvancedIDEWindow(QMainWindow):
         self.tx_total += count
         self._update_statusbar()
 
-    def _finish_upload(self):
-        self.rx_worker.ack_queue = None
-        self.upload_worker.wait()
-        self.upload_worker = None
-
-    def _on_upload_ok(self):
-        verified = self.upload_worker.settings.ack_enabled
-        self._finish_upload()
-        self.progress.setValue(self.progress.maximum())
-        result = "Upload OK (ACK)" if verified else "Sent (ACK disabled)"
-        self._insert_text(self.terminal_text, f"[*] {result}\n", True)
-
-    def _on_upload_fail(self, reason):
-        self._finish_upload()
-        self.progress.setFormat("Upload stopped")
-        self._insert_text(self.terminal_text, f"[!] Upload FAIL: {reason}\n", True)
     # ---- Counters ----
     def _reset_counters(self):
         self.rx_total = self.tx_total = self._rx_last = self._tx_last = 0
@@ -1720,7 +1464,7 @@ class AdvancedIDEWindow(QMainWindow):
         QMessageBox.information(self, "About",
             f"{APP_NAME} v{VERSION}\nBuild: {BUILD}\n\n"
             f"PyQt6 + pyserial\n"
-            f"ACK-based upload | RX thread | HEX dump | Log tab")
+            f"CRC32 verified upload | RX thread | HEX dump | Log tab")
 
     # ---- Close ----
     def closeEvent(self, event):
@@ -1738,9 +1482,6 @@ class AdvancedIDEWindow(QMainWindow):
             if res != QMessageBox.StandardButton.Yes:
                 event.ignore(); return
         self.rate_timer.stop()
-        self._cancel_upload()
-        if self.upload_worker:
-            self.upload_worker.wait()
         self.rx_worker.stop()
         self.rx_worker.wait()
         self.log_writer.stop_logging()

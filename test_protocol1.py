@@ -119,7 +119,12 @@ class Protocol(unittest.TestCase):
             self.assertEqual(self.bridge.commands[-2:], [b"UPLOAD ABORT", b"ECHO ON"])
             self.assertEqual(self.perform("Download").download, original)
 
-    def test_echo_and_legacy(self):
+    def test_invalid_upload_sends_nothing(self):
+        for text in ("", "10 A\n10 B", "BAD"):
+            self.perform("Upload", text, True)
+        self.assertEqual(self.bridge.commands, [])
+
+    def test_unsupported_protocol(self):
         self.perform("ECHO OFF")
         self.perform("Download")
         self.assertFalse(self.bridge.echo)
