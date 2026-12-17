@@ -11,6 +11,12 @@ python -m pip install PyQt6 pyserial
 python "dragut IDE.py"
 ```
 
+## 4.3.0 · Smart Upload ve isteğe bağlı AUTH
+
+**Upload** önce cihazdaki programı doğrular ve değişiklik varsa yedekler. INFO yanıtında PATCH varsa ve değişiklikler tam yüklemeden daha küçükse önce silinen, sonra eklenen ve değişen satırları gönderir. Diğer durumlarda tam aktarım kullanır. PATCH reddedilirse durur. İşlem sonunda CRC32 ve LIST ile tam içerik denetlenir. Yalnızca gönderim kısalır, kartın programı yine bütünüyle okunur.
+
+Açık cihazlarda Login gerekmez. Korumalı cihazda **Login** ile mevcut LocalAuthKey.h dosyasını seçin. Uygulama anahtarı ayarlara yazmaz. Komutlar ve her tekrar ayrı HMAC-SHA256 imzası alır. İmzalı terminalde satır başına tek yazdırılabilir ASCII komutu kullanın. ECHO kapalı kalır. 300 saniyelik hareketsizlikte yeniden Login gerekir. Bağlantıyı kapatmadan önce **Logout** kullanın. Oturum yalnızca komutları doğrular, yanıtları doğrulamaz ve seri hattı şifrelemez.
+
 ## 4.2.1 · 17 Aralık 2026
 
 ### yaZEKA BASIC 1.21 • Protokol 1
@@ -26,14 +32,14 @@ Upload yalnızca Protokol 1 kullanır. Otomatik NEW göndermez. Manuel NEW komut
 
 ### Çevrimdışı testler
 
-YAZEKA_ROOT ortam değişkenini .pio/bridge.exe içeren yaZEKA-BASIC-for-esp32 dizinine ayarlayın. Ardından proje klasöründe python -m unittest -v test_dragut test_protocol1 çalıştırın. Değişken tanımsızsa C++ köprüsü gerektiren testler atlanır. EXE açılış kontrolü için --self-test kullanın.
+YAZEKA_ROOT ortam değişkenini .pio/bridge.exe ve .pio/authbridge.exe içeren yaZEKA-BASIC-for-esp32 dizinine ayarlayın. Ardından proje klasöründe python -m unittest -v test_dragut test_protocol1 çalıştırın. Değişken tanımsızsa C++ köprüsü gerektiren testler atlanır. EXE açılış kontrolü için --self-test kullanın.
 
 
 ## Windows EXE oluşturma
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.2.1 --add-data "dragut.png;." "dragut IDE.py"
+python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.3.0 --add-data "dragut.png;." "dragut IDE.py"
 ```
 
 ## Eski sürümler

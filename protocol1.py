@@ -1,4 +1,5 @@
 """yaZEKA protocol 1. The IDE's RXWorker remains the only serial reader."""
+import hmac
 import os
 import queue
 import re
@@ -45,6 +46,46 @@ def differences(remote, local):
     return "\n".join(diff)
 
 
+def changes(previous, data):
+    def indexed(source):
+        return {int(r.split()[0]): r for r in source.splitlines(True)}
+    old, new = indexed(previous), indexed(data)
+    deleted = [f"{n}\n".encode() for n in sorted(old.keys() - new.keys())]
+    return deleted + [row for n, row in new.items() if old.get(n) != row]
+
+
+def read_key(path):
+    try:
+        raw = Path(path).read_bytes()
+        match = re.search(rb"\bdeviceKey\s*\[32\]\s*=\s*\{([0-9,\s]+)\}", raw)
+        if match:
+            key = bytes(int(n) for n in match[1].split(b","))
+            if len(key) == 32:
+                return key
+    except (OSError, ValueError):
+        pass
+    raise ValueError("LocalAuthKey.h okunamadı veya biçimi geçersiz")
+
+
+class Session:
+    def __init__(self, key, nonce):
+        self.key = key
+        self.nonce = nonce
+        self.counter = 0
+        self.last = time.monotonic()
+
+    def sign(self, command):
+        if time.monotonic() - self.last >= 300 or self.counter > 0xffffffff:
+            raise PermissionError("Oturum süresi doldu. Login gerekli.")
+        if not re.fullmatch(rb"[ -~]+", command):
+            raise ValueError("Tek satır yazdırılabilir ASCII gerekli")
+        count = f"{self.counter:08x}".encode()
+        tag = hmac.digest(self.key, self.nonce + count + command, "sha256").hex().encode()
+        self.counter += 1
+        self.last = time.monotonic()
+        return b"!" + count + b" " + tag + b" " + command
+
+
 class Transfer(QThread):
     status = pyqtSignal(str)
     sent = pyqtSignal(int)
@@ -53,6 +94,9 @@ class Transfer(QThread):
     def __init__(self, io, action, source="", path=None):
         super().__init__()
         self.io = io
+        self.session = getattr(io, "session", None)
+        self.login_key = None
+        self.mode = ""
         self.action = action
         self.source = source
         self.path = Path(path) if path else Path.home() / "Dragut Backups" / "device.bas"
@@ -78,8 +122,9 @@ class Transfer(QThread):
 
     def request(self, command):
         self.check()
-        self.io.write(command + b"\r")
-        self.sent.emit(len(command) + 1)
+        wire = self.session.sign(command) if self.session else command
+        self.io.write(wire + b"\r")
+        self.sent.emit(len(wire) + 1)
         deadline = time.monotonic() + self.timeout
         data = bytearray()
         while True:
@@ -98,6 +143,10 @@ class Transfer(QThread):
             if data.endswith((b"Ready.\r\n", b"Ready.\n")):
                 lines = bytes(data).replace(b"\r\n", b"\n").split(b"\n")
                 if lines[-2] == b"Ready.":
+                    if lines[0].startswith((b"AUTH REQUIRED", b"AUTH FAILED")):
+                        self.io.auth_required = True
+                        self.io.session = None
+                        raise PermissionError("Kimlik doğrulama gerekli. Login kullanın.")
                     return b"\n".join(lines[:-2]) + (b"\n" if len(lines) > 2 else b"")
 
     def expect(self, command, expected):
@@ -127,15 +176,25 @@ class Transfer(QThread):
         self.backup = path
         self.status.emit(f"Yedek: {path}")
 
-    def upload(self, data):
+    def upload(self, data, previous=None):
         digest = crc(data)
         rows = data.splitlines(True)
+        delta = changes(previous, data) if previous else []
+        if delta and sum(len(r)+10 for r in delta)+9 < len(data)+10*len(rows):
+            start = b"UPLOAD PATCH " + crc(previous) + b" " + digest
+            reply = b"PATCH READY"
+            rows = delta
+            self.mode = f"PATCH ({len(rows)} işlem)"
+        else:
+            start, reply = b"UPLOAD BEGIN " + digest, b"UPLOAD READY"
+            self.mode = "Tam yükleme"
+        self.status.emit(self.mode)
         ending = False
         try:
-            self.expect(b"UPLOAD BEGIN " + digest, b"UPLOAD READY")
+            self.expect(start, reply)
             for i, row in enumerate(rows, 1):
                 frame = b"@" + crc(row) + b" " + row[:-1]
-                ack = b"ACK " + row.split()[0]
+                ack = b"ACK " + row[:-1].split(b" ", 1)[0]
                 for attempt in range(4):
                     try:
                         self.expect(frame, ack)
@@ -163,6 +222,30 @@ class Transfer(QThread):
 
     def execute(self):
         action = self.action
+        if action == "Login":
+            self.io.session = self.session = None
+            if self.request(b"AUTH STATUS") not in (b"AUTH ON LOCKED\n", b"AUTH ON ADMIN\n"):
+                raise ValueError("AUTH desteği bulunamadı")
+            self.io.auth_required = True
+            challenge = self.request(b"LOGIN")
+            if not re.fullmatch(rb"CHALLENGE [0-9a-f]{32}\n", challenge):
+                raise PermissionError("LOGIN reddedildi")
+            self.session = Session(self.login_key, challenge.split()[1])
+            self.expect(b"ADMIN", b"AUTH OK")
+            self.io.session = self.session
+            return "AUTH • ADMIN"
+        if action == "Logout":
+            if self.session is None:
+                raise PermissionError("Oturum açık değil")
+            try:
+                self.expect(b"LOGOUT", b"LOCKED")
+            finally:
+                self.io.session = None
+            return "AUTH • LOCKED"
+        if getattr(self.io, "auth_required", False) and not self.session:
+            raise PermissionError("Login gerekli")
+        if self.session and action == "ECHO ON":
+            raise ValueError("AUTH oturumunda ECHO kapalıdır")
         local = None
         if action in ("Upload", "Verify", "Diff"):
             local = canonical(self.source.encode("utf8"))
@@ -203,8 +286,8 @@ class Transfer(QThread):
             if action != "Upload":
                 raise ValueError(action)
             self.store_backup(remote)
-            self.upload(local)
-            return f"Doğrulandı • {len(local.splitlines())} satır • CRC32 {crc(local).decode()}"
+            self.upload(local, remote if b"PATCH" in info.split() else None)
+            return f"{self.mode} • Doğrulandı • {len(local.splitlines())} satır • CRC32 {crc(local).decode()}"
         finally:
             if enabled:
                 self.cleanup = True
@@ -218,3 +301,5 @@ class Transfer(QThread):
             self.result = self.execute()
         except Exception as exc:
             self.error = f"{exc} {self.error}".strip()
+        finally:
+            self.login_key = self.session = None

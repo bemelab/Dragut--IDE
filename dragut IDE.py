@@ -36,9 +36,9 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.2.1"
+VERSION = "4.3.0"
 BUILD = "2026-12-17"
-from protocol1 import Transfer
+from protocol1 import Transfer, read_key
 
 
 def save_utf8(path, text):
@@ -428,6 +428,8 @@ class ConfigDialog(QDialog):
 # =========================
 class IOManager:
     def __init__(self):
+        self.session = None
+        self.auth_required = False
         self.serial_conn: Optional[serial.Serial] = None
         self.tcp_sock: Optional[socket.socket]    = None
         self._lock = threading.Lock()
@@ -457,6 +459,8 @@ class IOManager:
         self.tcp_sock = s
 
     def disconnect(self) -> None:
+        self.session = None
+        self.auth_required = False
         with self._lock:
             if self.serial_conn:
                 try: self.serial_conn.close()
@@ -734,6 +738,8 @@ class AdvancedIDEWindow(QMainWindow):
             label = "Compare / Diff" if action == "Diff" else action
             button = QPushButton(label)
             button.clicked.connect(lambda checked=False, op=action: self._protocol(op))
+            if action == "Upload":
+                button.setToolTip("Smart Upload • PATCH / tam aktarım • CRC32")
             self.protocol_buttons.append(button)
             strip.addWidget(button)
         self.cancel_btn = QPushButton("Cancel")
@@ -747,7 +753,16 @@ class AdvancedIDEWindow(QMainWindow):
         self.protocol_label.setTextFormat(Qt.TextFormat.PlainText)
         self.protocol_label.setMinimumWidth(0)
         self.protocol_label.setWordWrap(True)
-        root.addWidget(self.protocol_label)
+        auth_row = QHBoxLayout()
+        root.addLayout(auth_row)
+        auth_row.addWidget(self.protocol_label, 1)
+        self.auth_label = QLabel("AUTH • —")
+        auth_row.addWidget(self.auth_label)
+        for op in ("Login", "Logout"):
+            button = QPushButton(op)
+            button.clicked.connect(lambda checked=False, action=op: self._protocol(action))
+            auth_row.addWidget(button)
+            self.protocol_buttons.append(button)
         # ---- Top bar ----
         top = QHBoxLayout()
         top.setSpacing(6)
@@ -1196,6 +1211,7 @@ class AdvancedIDEWindow(QMainWindow):
     def _disconnect(self):
         self._cancel_upload()
         self.io_mgr.disconnect()
+        self._refresh_auth()
         self._lock_connection(False)
         self.connect_btn.setText("Start Monitoring")
         self.connect_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
@@ -1212,12 +1228,23 @@ class AdvancedIDEWindow(QMainWindow):
         except Exception: pass
 
     # ---- Send command ----
+    def _write_console(self, payload):
+        session = self.io_mgr.session
+        if self.io_mgr.auth_required and not session:
+            raise PermissionError("Login gerekli")
+        if session:
+            command = payload.removesuffix(b"\r\n") if payload.endswith(b"\r\n") else payload.removesuffix(b"\r").removesuffix(b"\n")
+            if command.upper() in (b"LOGIN", b"LOGOUT", b"LOCK"):
+                raise ValueError("Login / Logout düğmelerini kullanın")
+            payload = session.sign(command) + b"\r"
+        self.io_mgr.write(payload)
+        self.tx_total += len(payload)
+
     def _send_command(self, cmd: str):
         if self._upload_busy(): return
         try:
             payload = (cmd + "\r\n").encode("utf-8")
-            self.io_mgr.write(payload)
-            self.tx_total += len(payload)
+            self._write_console(payload)
             self._insert_text(self.terminal_text, f"> {cmd}\n", True)
             self._update_statusbar()
         except Exception as e:
@@ -1251,6 +1278,13 @@ class AdvancedIDEWindow(QMainWindow):
             self._insert_text(self.hex_rx, "\n".join(hex_lines) + "\n", self.settings.terminal_autoscroll)
 
         decoded = self._decoder.decode(data)
+        if self.io_mgr.session and self.transfer is None:
+            buf = getattr(self, "_auth_rx", "") + decoded
+            lines = buf.split("\n")
+            self._auth_rx = lines.pop()[-64:]
+            if any(line.strip() in ("AUTH REQUIRED", "AUTH FAILED", "LOCKED") for line in lines):
+                self.io_mgr.session = None
+                self._refresh_auth()
         text    = decoded
         if self.settings.strip_ansi:
             text = ANSI_RE.sub("", text)
@@ -1282,8 +1316,7 @@ class AdvancedIDEWindow(QMainWindow):
         if not line: return
         try:
             payload = build_payload_from_line(line, self.settings)
-            self.io_mgr.write(payload)
-            self.tx_total += len(payload)
+            self._write_console(payload)
             self._insert_text(self.terminal_text, "> " + line + "\n", True)
             hex_lines, self.hex_tx_offset = hex_dump_lines(payload, self.hex_tx_offset)
             for ln in hex_lines:
@@ -1307,6 +1340,9 @@ class AdvancedIDEWindow(QMainWindow):
                 port.port != self.port_combo.currentText() or self.baud_combo.currentText() != "9600"):
             self._protocol_note("Protokol 1 için 9600 baud seri bağlantı açın.")
             return
+        if self.io_mgr.auth_required and not self.io_mgr.session and action != "Login":
+            self._protocol_note("AUTH • Login gerekli")
+            return
         tab = self._current_tab()
         if action == "Upload":
             answer = QMessageBox.question(self, "Upload",
@@ -1317,6 +1353,15 @@ class AdvancedIDEWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 return
         worker = Transfer(self.io_mgr, action, tab.editor.toPlainText(), tab.file_path)
+        if action == "Login":
+            path, _ = QFileDialog.getOpenFileName(self, "LocalAuthKey.h", "", "Key header (*.h)")
+            if not path:
+                return
+            try:
+                worker.login_key = read_key(path)
+            except ValueError as exc:
+                self._protocol_note(str(exc))
+                return
         worker.sent.connect(self._count_upload)
         worker.progress.connect(self._on_upload_progress)
         worker.status.connect(self._protocol_note)
@@ -1332,6 +1377,8 @@ class AdvancedIDEWindow(QMainWindow):
     def _protocol_done(self):
         worker = self.transfer
         self.transfer = self.rx_worker.transfer = None
+        self._auth_rx = ""
+        self._refresh_auth()
         for button in self.protocol_buttons + [self.connect_btn]:
             button.setEnabled(True)
         self.progress.setRange(0, 1)
@@ -1384,7 +1431,15 @@ class AdvancedIDEWindow(QMainWindow):
         self.hex_rx.clear(); self.hex_tx.clear(); self.log_view.clear()
         self._update_statusbar()
 
+    def _refresh_auth(self):
+        session = self.io_mgr.session
+        if session and time.monotonic() - session.last >= 300:
+            self.io_mgr.session = None
+        state = "ADMIN" if self.io_mgr.session else ("Login" if self.io_mgr.auth_required else "—")
+        self.auth_label.setText("AUTH • " + state)
+
     def _update_rates(self):
+        self._refresh_auth()
         rx_d = self.rx_total - self._rx_last
         tx_d = self.tx_total - self._tx_last
         self._rx_last = self.rx_total

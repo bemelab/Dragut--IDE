@@ -4,3 +4,4 @@ build/
 dist/
 *.exe
 dragut-legacy-*.zip
+LocalAuthKey.h

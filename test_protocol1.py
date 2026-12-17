@@ -17,6 +17,7 @@ class Bridge:
         self.commands = []
         self.faults = []
         self.legacy = False
+        self.patch = True
         self.echo = True
         self.consumer = None
 
@@ -49,6 +50,8 @@ class Bridge:
             self.echo = command == b"ECHO ON"
         if self.legacy and command == b"INFO":
             response = b"Unknown command\r\nReady.\r\n"
+        if not self.patch and command == b"INFO":
+            response = response.replace(b" PATCH", b"")
         if fault == "lost":
             return
         if fault == "wrong":
@@ -66,6 +69,19 @@ class Validation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 canonical(text)
         self.assertEqual(crc(canonical(b"10 PRINT 1\r\n20 END")), b"092ECBF6")
+
+    def test_session_limits(self):
+        from protocol1 import Session, read_key
+        from unittest.mock import patch
+        with patch.object(Path, "read_bytes", return_value=b"deviceKey[32] = {1" + b",0"*31 + b"};"):
+            key = read_key("fixture.h")
+        self.assertEqual(key, bytes([1])+bytes(31))
+        session = Session(key, b"0"*32)
+        with self.assertRaises(ValueError):
+            session.sign(b"LIST\rNEW")
+        session.last -= 301
+        with self.assertRaises(PermissionError):
+            session.sign(b"LIST")
 
     def test_diff(self):
         self.assertEqual(differences(b"1 A\n3 B\n", b"2 C\n3 D\n"), "- 1 A\n+ 2 C\n- 3 B\n+ 3 D")
@@ -88,6 +104,49 @@ class Protocol(unittest.TestCase):
         job.run()
         self.assertEqual(bool(job.error), fail, job.error)
         return job
+
+    def test_patch(self):
+        src = (self.root / "test progs/programs/complex_algorithms.bas").read_text()
+        self.perform("Upload", src)
+        rows = src.splitlines()
+        number = rows[0].split()[0]
+        rows[0] = number + " REM modified"
+        del rows[1]
+        rows.append("10001 END")
+        edited = "\n".join(rows)
+        self.bridge.faults = ["lost"]
+        job = self.perform("Upload", edited)
+        self.assertEqual(job.mode, "PATCH (3 işlem)")
+        self.assertEqual(job.backup.read_bytes(), canonical(src.encode()))
+        self.assertEqual(self.perform("Download").download, edited + "\n")
+        self.bridge.patch = False
+        self.assertEqual(self.perform("Upload", src).mode, "Tam yükleme")
+
+    def test_auth(self):
+        bridge = Bridge(self.root / ".pio/authbridge.exe")
+        self.addCleanup(bridge.close)
+        self.bridge = bridge
+        def login(key):
+            job = Transfer(bridge, "Login")
+            job.login_key = key
+            bridge.consumer = job
+            job.run()
+            return job
+        # Public fixture from the Windows host bridge.
+        auth = login(bytes([1]) + bytes(31))
+        self.assertFalse(auth.error, auth.error)
+        source = "10 PRINT 1\n20 PRINT 2\n30 PRINT 3\n40 END\n"
+        self.perform("Upload", source)
+        updated = source.replace("PRINT 1", "PRINT 9")
+        self.assertIn("PATCH", self.perform("Upload", updated).mode)
+        self.assertEqual(self.perform("Download").download, updated)
+        self.perform("Logout")
+        self.assertIsNone(bridge.session)
+        self.assertEqual(bridge.commands[:2], [b"AUTH STATUS", b"LOGIN"])
+        for i, command in enumerate(bridge.commands[2:]):
+            self.assertTrue(command.startswith(f"!{i:08x} ".encode()))
+        self.assertTrue(login(bytes(32)).error)
+        self.assertIsNone(bridge.session)
 
     def test_reference(self):
         old = b""
