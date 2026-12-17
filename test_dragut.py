@@ -172,6 +172,52 @@ class Stability(unittest.TestCase):
         self.assertTrue(worker.wait(1000))
         worker.io_mgr.write.assert_called_once_with(b"a")
 
+    def test_port_lock(self):
+        w = self.w
+        w.rx_worker.stop()
+        w.rx_worker.wait()
+        w.port_combo.clear()
+        w.port_combo.addItems(["COM2", "COM3"])
+        w.port_combo.setCurrentText("COM3")
+        w.baud_combo.setCurrentText("9600")
+        w.settings.esp32_reset_on_monitor_start = False
+        device = Mock(port="COM3", baudrate=9600, is_open=True)
+        with patch.object(d.serial, "Serial", return_value=device):
+            w._connect()
+        self.assertFalse(w.port_combo.isEnabled())
+        self.assertFalse(w.refresh_btn.isEnabled())
+        self.assertFalse(w.baud_combo.isEnabled())
+        self.assertEqual(w.settings.last_port, "COM3")
+        w.port_combo.setCurrentText("COM2")
+        with patch.object(d.QMessageBox, "warning") as warn:
+            w._upload_editor()
+            warn.assert_called_once()
+        device.write.assert_not_called()
+        w._disconnect()
+        self.assertTrue(w.port_combo.isEnabled())
+
+    def test_ready_handshake(self):
+        w = self.w
+        w.rx_worker.stop()
+        w.rx_worker.wait()
+        w.port_combo.addItem("COM3")
+        w.port_combo.setCurrentText("COM3")
+        w.baud_combo.setCurrentText("9600")
+        device = Mock(port="COM3", baudrate=9600, is_open=True)
+        w.io_mgr.serial_conn = device
+        self.tab.editor.setPlainText("112 PRINT 1\n113 END")
+        def echo(data):
+            w.rx_worker.ack_queue.put(data + b"Rea")
+            w.rx_worker.ack_queue.put(b"dy.\r\n")
+            return len(data)
+        device.write.side_effect = echo
+        with patch.object(d.QMessageBox, "question", return_value=d.QMessageBox.StandardButton.Yes):
+            w._upload_editor()
+        self.assertTrue(w.upload_worker.wait(1500))
+        app.processEvents()
+        self.assertEqual(device.write.call_count, 3)
+        self.assertIn("Upload OK (ACK)", w.terminal_text.toPlainText())
+
     def test_end_to_end(self):
         w = self.w
         w.settings.ack_enabled = True

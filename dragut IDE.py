@@ -37,8 +37,8 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.1.0"
-BUILD = "2026-12-16"
+VERSION = "4.1.1"
+BUILD = "2026-12-17"
 
 
 def save_utf8(path, text):
@@ -63,6 +63,7 @@ def _default_config_path() -> str:
 @dataclass
 class Settings:
     default_mode: str        = "Serial"
+    last_port: str = ""
     default_baud: int        = 115200
     default_tcp_ip: str      = "127.0.0.1"
     default_tcp_port: int    = 9000
@@ -1277,9 +1278,19 @@ class AdvancedIDEWindow(QMainWindow):
 
     # ---- Connect ----
     def _refresh_ports(self):
+        if self.io_mgr.is_connected():
+            return
+        previous = self.port_combo.currentText() or self.settings.last_port
         self.port_combo.clear()
         for p in serial.tools.list_ports.comports():
             self.port_combo.addItem(p.device)
+        self.port_combo.setCurrentIndex(self.port_combo.findText(previous) if previous else -1)
+
+    def _lock_connection(self, locked):
+        for field in (self.mode_combo, self.port_combo, self.baud_combo, self.refresh_btn,
+                      self.ip_input, self.tcp_port_input):
+            field.setEnabled(not locked)
+            field.setToolTip("Değiştirmek için Stop Monitoring" if locked else "")
 
     def _update_mode_ui(self):
         is_tcp = self.mode_combo.currentText() == "TCP"
@@ -1299,6 +1310,8 @@ class AdvancedIDEWindow(QMainWindow):
         try:
             if mode == "Serial":
                 port = self.port_combo.currentText()
+                if not port:
+                    raise ValueError("Seri port seçin")
                 baud = int(self.baud_combo.currentText())
                 self.io_mgr.connect_serial(port, baud)
                 if self.settings.esp32_reset_on_monitor_start:
@@ -1307,6 +1320,9 @@ class AdvancedIDEWindow(QMainWindow):
                 self.io_mgr.connect_tcp(self.ip_input.text().strip(),
                                         int(self.tcp_port_input.text().strip()))
             self._reset_decoder()
+            self._lock_connection(True)
+            if mode == "Serial":
+                self.settings.last_port = port
             self.connect_btn.setText("Stop Monitoring")
             self.connect_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop))
             self.settings.default_mode = mode
@@ -1333,6 +1349,7 @@ class AdvancedIDEWindow(QMainWindow):
     def _disconnect(self):
         self._cancel_upload()
         self.io_mgr.disconnect()
+        self._lock_connection(False)
         self.connect_btn.setText("Start Monitoring")
         self.connect_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
         self._update_statusbar()
@@ -1437,14 +1454,27 @@ class AdvancedIDEWindow(QMainWindow):
         tab = self._current_tab()
         if not tab: return
         settings = replace(self.settings)
+        text = tab.editor.toPlainText()
+        port = self.io_mgr.serial_conn
+        if port is not None:
+            if (self.mode_combo.currentText() != "Serial" or
+                    self.port_combo.currentText() != port.port or
+                    self.baud_combo.currentText() != str(port.baudrate)):
+                QMessageBox.warning(self, "Upload", "Port değişti. Bağlantıyı yeniden kurun.")
+                return
+            if (port.baudrate == 9600 and settings.send_mode == "ASCII"
+                    and not settings.ack_enabled and re.match(r"\s*\d+\s+", text)):
+                settings = replace(settings, ack_enabled=True, ack_text="Ready.",
+                                   ack_eol="CRLF", ack_timeout_ms=3000)
+                self._insert_text(self.terminal_text, "[*] yaZEKA BASIC: ACK Ready. (3000 ms)\n", True)
         try:
-            packets = prepare_upload(tab.editor.toPlainText(), settings)
+            packets = prepare_upload(text, settings)
         except ValueError as exc:
             QMessageBox.warning(self, "Upload", str(exc))
             return
         if settings.send_new_before_upload:
             answer = QMessageBox.question(self, "Upload",
-                "NEW cihazdaki programı silecek. Devam edilsin mi?",
+                f"{port.port if port else self.ip_input.text()} — NEW cihazdaki programı silecek. Devam edilsin mi?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes: return
