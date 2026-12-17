@@ -1,3 +1,6 @@
+# Project: Dragut IDE
+# Programmer: bemelab
+# First Git commit: 2026-02-16 16:44:08 UTC+03:00 (63c6d44)
 # ============================================================
 # Advanced IDE (ESP32-friendly)
 # Version : 4.0d15
