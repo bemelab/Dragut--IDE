@@ -36,9 +36,12 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.4.0"
+VERSION = "4.5.0"
 BUILD = "DISASM 1"
 from protocol1 import Transfer, read_key
+from themes import THEMES, stylesheet
+from PyQt6.QtGui import QActionGroup
+from PyQt6.QtWidgets import QListWidget
 
 
 def save_utf8(path, text):
@@ -80,7 +83,7 @@ class Settings:
     esp32_reset_on_monitor_start: bool    = True
     default_language: str    = "BASIC"
     custom_keywords: str     = ""
-    theme: str               = "Dark"
+    theme: str               = "Midnight"
 
 
 class SettingsManager:
@@ -100,6 +103,8 @@ class SettingsManager:
             base.update({k: v for k, v in data.items()
                          if k in base and type(v) is type(base[k])})
             self.settings = Settings(**base)
+            if self.settings.theme not in THEMES:
+                self.settings.theme = "Midnight"
             self.settings.terminal_max_lines = min(1000000, max(500, self.settings.terminal_max_lines))
         except Exception:
             self.settings = Settings()
@@ -195,17 +200,18 @@ class LineNumberArea(QWidget):
 class CodeEditor(QPlainTextEdit):
     def __init__(self):
         super().__init__()
+        self.colors = THEMES["Midnight"]
         self._lineNumberArea = LineNumberArea(self)
         self.blockCountChanged.connect(self._update_line_number_area_width)
         self.updateRequest.connect(self._update_line_number_area)
         self.cursorPositionChanged.connect(self._highlight_current_line)
-        self.setFont(QFont("Consolas", 11))
+        self.setFont(QFont("Consolas", 12))
         self._update_line_number_area_width(0)
         self._highlight_current_line()
 
     def line_number_area_width(self):
         digits = len(str(max(1, self.blockCount())))
-        return 12 + self.fontMetrics().horizontalAdvance("9") * digits
+        return 22 + self.fontMetrics().horizontalAdvance("9") * digits
 
     def _update_line_number_area_width(self, _):
         self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
@@ -223,14 +229,14 @@ class CodeEditor(QPlainTextEdit):
 
     def line_number_area_paint_event(self, event):
         painter = QPainter(self._lineNumberArea)
-        painter.fillRect(event.rect(), QColor("#2d2d30"))
+        painter.fillRect(event.rect(), QColor(self.colors["panel"]))
         block = self.firstVisibleBlock()
         block_number = block.blockNumber()
         top    = int(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         bottom = top + int(self.blockBoundingRect(block).height())
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
-                painter.setPen(QColor("#b0b0b0"))
+                painter.setPen(QColor(self.colors["muted"]))
                 painter.drawText(0, top, self._lineNumberArea.width() - 6,
                                  self.fontMetrics().height(),
                                  Qt.AlignmentFlag.AlignRight, str(block_number + 1))
@@ -244,7 +250,7 @@ class CodeEditor(QPlainTextEdit):
             self.setExtraSelections([])
             return
         sel = QTextEdit.ExtraSelection()
-        sel.format.setBackground(QColor("#2a2d2e"))
+        sel.format.setBackground(QColor(self.colors["active"]))
         sel.format.setProperty(QTextCharFormat.Property.FullWidthSelection, True)
         sel.cursor = self.textCursor()
         sel.cursor.clearSelection()
@@ -263,21 +269,22 @@ class MultiLangHighlighter(QSyntaxHighlighter):
         self._init_formats()
         self.set_language("BASIC", "")
 
-    def _init_formats(self):
+    def _init_formats(self, colors=None):
+        colors = colors or THEMES["Midnight"]
         def fmt(color, bold=False, italic=False):
             f = QTextCharFormat()
             f.setForeground(QColor(color))
             if bold:   f.setFontWeight(QFont.Weight.Bold)
             if italic: f.setFontItalic(True)
             return f
-        self.f_keyword   = fmt("#569cd6", bold=True)
-        self.f_type      = fmt("#4ec9b0", bold=True)
-        self.f_number    = fmt("#b5cea8")
-        self.f_string    = fmt("#ce9178")
-        self.f_comment   = fmt("#6a9955", italic=True)
-        self.f_label     = fmt("#c586c0", bold=True)
-        self.f_directive = fmt("#dcdcaa", bold=True)
-        self.f_preproc   = fmt("#c8c8c8", bold=True)
+        self.f_keyword   = fmt(colors["keyword"], bold=True)
+        self.f_type      = fmt(colors["accent"], bold=True)
+        self.f_number    = fmt(colors["number"])
+        self.f_string    = fmt(colors["string"])
+        self.f_comment   = fmt(colors["comment"], italic=True)
+        self.f_label     = fmt(colors["keyword"], bold=True)
+        self.f_directive = fmt(colors["number"], bold=True)
+        self.f_preproc   = fmt(colors["muted"], bold=True)
 
     def set_language(self, lang: str, custom_keywords_text: str):
         self.lang = lang
@@ -341,6 +348,10 @@ class ConfigDialog(QDialog):
         self.settings = settings
         layout = QFormLayout(self)
 
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItems(list(THEMES))
+        self.theme_combo.setCurrentText(settings.theme)
+        layout.addRow("Theme:", self.theme_combo)
         self.send_mode    = QComboBox(); self.send_mode.addItems(["ASCII","HEX"])
         self.eol          = QComboBox(); self.eol.addItems(["None","CR","LF","CRLF","Custom"])
         self.custom_eol   = QLineEdit()
@@ -404,6 +415,7 @@ class ConfigDialog(QDialog):
 
     def apply_to_settings(self):
         s = replace(self.settings)
+        s.theme = self.theme_combo.currentText()
         s.send_mode      = self.send_mode.currentText()
         s.eol            = self.eol.currentText()
         s.custom_eol     = self.custom_eol.text()
@@ -638,6 +650,13 @@ class EditorTab(QWidget):
         self.apply_language(self.language)
         layout.addWidget(self.editor)
 
+    def apply_theme(self, colors):
+        self.editor.colors = colors
+        self.editor._lineNumberArea.update()
+        self.editor._highlight_current_line()
+        self.highlighter._init_formats(colors)
+        self.apply_language(self.language)
+
     def apply_language(self, lang: str):
         self.language = lang
         self.highlighter.set_language(lang, self.settings.custom_keywords)
@@ -652,6 +671,15 @@ class EditorTab(QWidget):
 # =========================
 # Main Window
 # =========================
+class InspectorDialog(QDialog):
+    closed = pyqtSignal()
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        if event.isAccepted():
+            self.closed.emit()
+
+
 class AdvancedIDEWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -696,6 +724,15 @@ class AdvancedIDEWindow(QMainWindow):
         mb = self.menuBar()
 
         file_menu  = mb.addMenu("File")
+        themes = mb.addMenu("View").addMenu("Theme")
+        self.theme_group = QActionGroup(self)
+        self.theme_actions = {}
+        for name in THEMES:
+            action = themes.addAction(name)
+            action.setCheckable(True)
+            self.theme_group.addAction(action)
+            action.triggered.connect(lambda checked, theme=name: self._select_theme(theme))
+            self.theme_actions[name] = action
         cfg_menu   = mb.addMenu("Config")
         tools_menu = mb.addMenu("Tools")
         help_menu  = mb.addMenu("Help")
@@ -726,6 +763,7 @@ class AdvancedIDEWindow(QMainWindow):
         act(help_menu, "About",     None,           self._about)
 
         central = QWidget()
+        central.setObjectName("workspace")
         self.setCentralWidget(central)
         root = QVBoxLayout(central)
         root.setContentsMargins(8,8,8,8)
@@ -740,6 +778,7 @@ class AdvancedIDEWindow(QMainWindow):
             button = QPushButton(label)
             button.clicked.connect(lambda checked=False, op=action: self._protocol(op))
             if action == "Upload":
+                self.upload_button = button
                 button.setToolTip("Smart Upload • PATCH / tam aktarım • CRC32")
             self.protocol_buttons.append(button)
             strip.addWidget(button)
@@ -751,6 +790,7 @@ class AdvancedIDEWindow(QMainWindow):
         self.safe_connect.setToolTip("Bağlantı sırasında kartın sıfırlanmasını önler. RAM içeriğini korumak için açık bırakın.")
         strip.addWidget(self.safe_connect)
         self.protocol_label = QLabel("Protocol 1 • 9600 baud • Ready. bekleyin")
+        self.protocol_label.setObjectName("notice")
         self.protocol_label.setTextFormat(Qt.TextFormat.PlainText)
         self.protocol_label.setMinimumWidth(0)
         self.protocol_label.setWordWrap(True)
@@ -865,13 +905,24 @@ class AdvancedIDEWindow(QMainWindow):
 
         # ---- Splitter ----
         self.main_split = QSplitter(Qt.Orientation.Vertical)
-        root.addWidget(self.main_split, 1)
+        root.addLayout(top)
+        self.workspace = QSplitter(Qt.Orientation.Horizontal)
+        root.addWidget(self.workspace, 1)
+        self.files = QListWidget()
+        self.files.setMaximumWidth(235)
+        self.files.setMinimumWidth(135)
+        self.workspace.addWidget(self.files)
+        self.workspace.addWidget(self.main_split)
+        self.workspace.setStretchFactor(1, 1)
+        self.inspector = None
 
         self.tabs = QTabWidget()
         self.tabs.tabBar().setExpanding(False)
         self.tabs.setTabsClosable(True)
         self.tabs.tabCloseRequested.connect(self._close_tab_index)
         self.tabs.currentChanged.connect(self._tab_changed)
+        self.tabs.currentChanged.connect(self._sync_files)
+        self.files.currentRowChanged.connect(self.tabs.setCurrentIndex)
         self.main_split.addWidget(self.tabs)
 
         # ---- Bottom panel ----
@@ -896,7 +947,7 @@ class AdvancedIDEWindow(QMainWindow):
         self.clear_btn.clicked.connect(self._clear_screen)
         cmd_row.addWidget(self.clear_btn)
 
-        bl.addLayout(top)
+
 
         self.term_tabs = QTabWidget()
 
@@ -926,6 +977,7 @@ class AdvancedIDEWindow(QMainWindow):
         self.log_select_btn.clicked.connect(self._select_log_file)
         log_ctrl.addWidget(self.log_select_btn)
         self.log_file_label = QLabel("No file selected")
+        self.log_file_label.setMinimumWidth(0)
         log_ctrl.addWidget(self.log_file_label)
         log_ctrl.addStretch(1)
         log_l.addLayout(log_ctrl)
@@ -937,7 +989,7 @@ class AdvancedIDEWindow(QMainWindow):
         bl.addLayout(cmd_row)
 
         self.progress = QProgressBar()
-        self.progress.setFixedHeight(14)
+        self.progress.setFixedHeight(18)
         self.progress.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.progress.setFormat("0/0")
         bl.addWidget(self.progress)
@@ -956,74 +1008,52 @@ class AdvancedIDEWindow(QMainWindow):
         line.setStyleSheet("color: #333333;")
         return line
 
+    def _sync_files(self):
+        self.files.blockSignals(True)
+        self.files.clear()
+        for i in range(self.tabs.count()):
+            self.files.addItem(self.tabs.tabText(i))
+            self.files.item(i).setToolTip(self.tabs.widget(i).file_path or "Untitled")
+        self.files.setCurrentRow(self.tabs.currentIndex())
+        self.files.blockSignals(False)
+
+    def _select_theme(self, name):
+        self.settings.theme = name
+        self._apply_theme()
+        self.settings_mgr.save()
+
     def _apply_theme(self):
-        self.setStyleSheet("""
-        QMainWindow { background: #1e1e1e; }
-        QLabel { color: #ffffff; font-size: 12px; font-weight: 600; }
-        QCheckBox { color: #ffffff; font-size: 12px; font-weight: 600; }
-        QCheckBox::indicator { width: 14px; height: 14px; }
-        QPlainTextEdit, QTextEdit {
-            background: #1e1e1e; color: #d4d4d4;
-            border: 1px solid #2d2d30;
-            selection-background-color: #264f78;
-        }
-        QLineEdit, QComboBox {
-            background: #252526; color: #ffffff;
-            border: 1px solid #3a3a3a;
-            padding: 3px 6px; border-radius: 2px; min-height: 22px;
-        }
-        QLineEdit:focus, QComboBox:focus { border: 1px solid #0078D4; }
-        QComboBox::drop-down { border: none; }
-        QPushButton {
-            background: #0078D4; color: #ffffff;
-            border: 1px solid #1f1f1f;
-            padding: 3px 8px; border-radius: 2px;
-            font-weight: 700; min-height: 20px; max-height: 24px;
-        }
-        QPushButton:hover   { background: #1890ff; }
-        QPushButton:pressed { background: #005a9e; }
-        QPushButton:disabled { background: #2d2d30; color: #777777; border: 1px solid #333333; }
-        QToolButton {
-            background: #252526; color: #ffffff;
-            border: 1px solid #3a3a3a; border-radius: 2px;
-            padding: 3px; min-width: 26px; min-height: 26px;
-        }
-        QToolButton:hover { border: 1px solid #0078D4; }
-        QMenuBar { background: #252526; color: #ffffff; font-weight: 800; }
-        QMenuBar::item { background: transparent; padding: 4px 10px; }
-        QMenuBar::item:selected { background: #0078D4; color: #ffffff; }
-        QMenu { background: #2d2d30; color: #ffffff; border: 1px solid #3a3a3a; font-weight: 700; }
-        QMenu::item { padding: 6px 20px; }
-        QMenu::item:selected { background: #0078D4; color: #ffffff; }
-        QStatusBar { background: #252526; color: #ffffff; }
-        QProgressBar {
-            background: #252526; color: #ffffff;
-            border: 1px solid #3a3a3a; border-radius: 3px; text-align: center;
-        }
-        QProgressBar::chunk { background-color: #0078D4; }
-        QDialog { background: #1e1e1e; }
-        QDialog QLabel { color: #ffffff; font-size: 12px; font-weight: 600; }
-        QDialog QCheckBox { color: #ffffff; font-weight: 600; }
-        QDialog QLineEdit, QDialog QComboBox {
-            background: #2d2d30; color: #ffffff;
-            border: 1px solid #3a3a3a; padding: 4px 6px;
-        }
-        QDialog QPushButton { min-height: 24px; font-weight: 700; }
-        QSplitter::handle { background: #333333; }
-        QTabWidget::pane { border: 1px solid #3a3a3a; }
-        QTabBar::tab {
-            background: #2d2d30; color: #ffffff;
-            padding: 6px 12px; border: 1px solid #3a3a3a;
-            border-bottom: none;
-            border-top-left-radius: 2px; border-top-right-radius: 2px;
-            font-weight: 700;
-        }
-        QTabBar::tab:selected { background: #1e1e1e; border-top: 2px solid #0078D4; }
-        """)
-        self.terminal_text.setFont(QFont("Consolas", 10))
-        self.hex_rx.setFont(QFont("Consolas", 9))
-        self.hex_tx.setFont(QFont("Consolas", 9))
-        self.log_view.setFont(QFont("Consolas", 10))
+        name = self.settings.theme
+        colors = THEMES[name]
+        self.theme_actions[name].setChecked(True)
+        carbon = name == "Carbon"
+        self.files.setVisible(name == "Arctic")
+        self.main_split.setOrientation(Qt.Orientation.Horizontal if carbon else Qt.Orientation.Vertical)
+        self.main_split.setSizes([600, 400])
+        self.upload_button.setObjectName("" if carbon else "primary")
+        self.btn_run.setObjectName("primary" if carbon else "")
+        self.setStyleSheet(stylesheet(name))
+        self.hex_rx.setStyleSheet("color: " + colors["string"])
+        self.hex_tx.setStyleSheet("color: " + colors["number"])
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).apply_theme(colors)
+        if self.inspector:
+            self._place_inspector()
+
+    def _forget_inspector(self, dialog):
+        if self.inspector is dialog:
+            self.inspector = None
+
+    def _place_inspector(self):
+        dialog = self.inspector
+        if self.settings.theme == "Midnight":
+            dialog.setParent(self.workspace, Qt.WindowType.Widget)
+            self.workspace.addWidget(dialog)
+            self.workspace.setSizes([0, 920, 380])
+        else:
+            dialog.setParent(self, Qt.WindowType.Dialog)
+            dialog.resize(850, 520)
+        dialog.show()
 
     def _apply_terminal_limits(self):
         n = max(200, self.settings.terminal_max_lines)
@@ -1042,6 +1072,7 @@ class AdvancedIDEWindow(QMainWindow):
     # ---- Tabs ----
     def _new_tab(self):
         tab = EditorTab(self.settings)
+        tab.apply_theme(THEMES[self.settings.theme])
         idx = self.tabs.addTab(tab, tab.title())
         self.tabs.setCurrentIndex(idx)
         tab.editor.document().modificationChanged.connect(lambda _=False: self._refresh_tab_titles())
@@ -1056,6 +1087,7 @@ class AdvancedIDEWindow(QMainWindow):
             if not isinstance(tab, EditorTab): continue
             title = ("* " if tab.is_modified() else "") + tab.title()
             self.tabs.setTabText(i, title)
+        self._sync_files()
 
     def _close_current_tab(self):
         self._close_tab_index(self.tabs.currentIndex())
@@ -1068,6 +1100,8 @@ class AdvancedIDEWindow(QMainWindow):
             res = QMessageBox.question(self, "Unsaved", f"{tab.title()} kaydedilmedi. Kapatılsın mı?")
             if res != QMessageBox.StandardButton.Yes: return
         self.tabs.removeTab(idx)
+        tab.deleteLater()
+        self._sync_files()
         if self.tabs.count() == 0: self._new_tab()
 
     def _tab_changed(self, index):
@@ -1129,6 +1163,7 @@ class AdvancedIDEWindow(QMainWindow):
     def _open_config(self):
         dlg = ConfigDialog(self, self.settings)
         if dlg.exec():
+            self._apply_theme()
             self.settings_mgr.save()
             self.lang_combo.setCurrentText(self.settings.default_language)
             self.view_combo.setCurrentText(self.settings.terminal_view)
@@ -1392,7 +1427,7 @@ class AdvancedIDEWindow(QMainWindow):
             tab.editor.document().setModified(True)
             self._refresh_tab_titles()
         if worker.disasm is not None:
-            dialog = QDialog(self)
+            dialog = InspectorDialog(self)
             dialog.setWindowTitle("DISASM • yaZEKA BASIC")
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             layout = QVBoxLayout(dialog)
@@ -1408,8 +1443,14 @@ class AdvancedIDEWindow(QMainWindow):
                 view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
                 view.setPlainText(content)
                 tabs.addTab(view, name)
-            dialog.resize(850, 520)
-            dialog.show()
+            if self.inspector:
+                self.inspector.deleteLater()
+            self.inspector = dialog
+            dialog.closed.connect(lambda: self._forget_inspector(dialog))
+            close = QPushButton("Close")
+            close.clicked.connect(dialog.close)
+            layout.addWidget(close)
+            self._place_inspector()
         if worker.diff:
             dialog = QDialog(self)
             dialog.setWindowTitle("Compare • − cihaz / + editör (işlem başlangıcı)")

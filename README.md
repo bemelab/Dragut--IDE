@@ -8,6 +8,14 @@ A development environment for embedded systems, with verified program transfer f
 
 *Version 4.4.0 after an Upload. The screenshots were taken with the yaZEKA interpreter built for the PC on a simulated serial port, not with a board. Menus and buttons are in English; some messages are still in Turkish.*
 
+## Themes in 4.5.0
+
+Choose **View > Theme** or **Config > Settings > Theme**. Dragut remembers the selection across restarts.
+
+- **Midnight** uses navy and turquoise, with DISASM beside the editor when opened.
+- **Arctic** uses a light palette and lists open files on the left.
+- **Carbon** uses charcoal and amber, with the terminal beside the editor.
+
 ## Run it
 
 With Python 3, in the project folder:
@@ -60,7 +68,7 @@ If the variable is not set, the tests that need the C++ bridge are skipped. Use 
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.4.0 --add-data "dragut.png;." "dragut IDE.py"
+python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.5.0 --add-data "dragut.png;." "dragut IDE.py"
 ```
 
 ## Older versions

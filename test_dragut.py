@@ -31,6 +31,53 @@ class Stability(unittest.TestCase):
             self.w.close()
         app.processEvents()
 
+    def test_theme_switch(self):
+        w = self.w
+        self.tab.editor.insertPlainText("10 END")
+        w.terminal_text.setPlainText("Ready.")
+        for name in ("Arctic", "Carbon", "Midnight"):
+            w.theme_actions[name].trigger()
+            self.assertEqual(w.settings.theme, name)
+            self.assertEqual(d.SettingsManager(w.settings_mgr.path).load().theme, name)
+            self.assertEqual(w.files.isHidden(), name != "Arctic")
+            self.assertEqual(w.main_split.orientation() == d.Qt.Orientation.Horizontal, name == "Carbon")
+            self.assertEqual(self.tab.editor.toPlainText(), "10 END")
+            self.assertTrue(self.tab.is_modified())
+            self.assertEqual(w.terminal_text.toPlainText(), "Ready.")
+            self.assertEqual(self.tab.editor.colors, d.THEMES[name])
+        w._new_tab()
+        w._select_theme("Arctic")
+        w.files.setCurrentRow(0)
+        self.assertIs(w._current_tab(), self.tab)
+        self.assertEqual(w.files.count(), 2)
+
+    def test_theme_settings(self):
+        w = self.w
+        dlg = d.ConfigDialog(w, w.settings)
+        dlg.theme_combo.setCurrentText("Carbon")
+        dlg.reject()
+        self.assertEqual(w.settings.theme, "Midnight")
+        dlg.accept()
+        self.assertEqual(w.settings.theme, "Carbon")
+        w._apply_theme()
+        self.assertTrue(w.theme_actions["Carbon"].isChecked())
+
+    def test_inspector_theme(self):
+        from types import SimpleNamespace
+        w = self.w
+        w.transfer = SimpleNamespace(error="", diff="", download=None, disasm=("10 05 END", ""),
+                                     result="OK", backup=None, deleteLater=lambda: None)
+        w._protocol_done()
+        self.assertFalse(w.inspector.isWindow())
+        w._select_theme("Carbon")
+        self.assertTrue(w.inspector.isWindow())
+        w._select_theme("Midnight")
+        self.assertFalse(w.inspector.isWindow())
+        w.inspector.close()
+        app.processEvents()
+        self.assertIsNone(w.inspector)
+        w._select_theme("Arctic")
+
     def test_open(self):
         self.tab.editor.insertPlainText("draft")
         path = self.root / "demo.bas"
