@@ -1,5 +1,5 @@
 # Project: Dragut IDE
-# Programmer: bemelab
+# Programmer: Dr.S
 # First Git commit: 2026-02-16 16:44:08 UTC+03:00 (63c6d44)
 
 
