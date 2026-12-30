@@ -1,6 +1,10 @@
 # Dragut IDE
 
+<img src="dragut_1.png" alt="Dragut IDE logo" width="180" align="right">
+
 Gömülü sistemler için geliştirme ortamı. Güncel sürüm [dragut IDE.py](<dragut IDE.py>) dosyasıdır.
+
+![Dragut IDE: BASIC editor above, terminal with LIST and RUN output below](docs/images/main-window.png)
 
 ## Çalıştırma
 
