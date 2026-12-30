@@ -8,6 +8,12 @@ A development environment for embedded systems, with verified program transfer f
 
 *Version 4.4.0 after an Upload. The screenshots were taken with the yaZEKA interpreter built for the PC on a simulated serial port, not with a board. Menus and buttons are in English; some messages are still in Turkish.*
 
+## Console state in 4.5.1
+
+On a 9600 baud serial connection, wait for a complete Ready. line before using Upload, Download or DISASM. A newly opened connection starts in UNKNOWN. No probe is sent. For a running program, enter the requested value in the terminal or use BREAK (Ctrl+Shift+B) to stop execution. BREAK preserves the listing but ends execution and clears the continuation. It is never sent automatically. If you are already idle and have no prompt, BREAK also requests a fresh prompt.
+
+INPUT? is inferred from common prompts such as N= and ?. Other prompts can show WAIT or RUNNING. User programs can print Ready. themselves, so check the terminal before transferring. Empty downloads leave the current editor intact.
+
 ## Themes in 4.5.0
 
 Choose **View > Theme** or **Config > Settings > Theme**. Dragut remembers the selection across restarts.
@@ -68,7 +74,7 @@ If the variable is not set, the tests that need the C++ bridge are skipped. Use 
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.5.0 --add-data "dragut.png;." "dragut IDE.py"
+python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.5.1 --add-data "dragut.png;." "dragut IDE.py"
 ```
 
 ## Older versions

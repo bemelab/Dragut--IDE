@@ -101,6 +101,10 @@ class Stability(unittest.TestCase):
         buttons = [b for b in self.w.findChildren(d.QPushButton) if "Upload" in b.text()]
         self.assertEqual([b.text() for b in buttons], ["Upload"])
         with patch.object(self.w, "_protocol") as action:
+            self.assertFalse(buttons[0].isEnabled())
+            self.basic_device()
+            self.w._on_rx_data(b"Ready.\r\n")
+            self.assertTrue(buttons[0].isEnabled())
             buttons[0].click()
             action.assert_called_once_with("Upload")
         self.assertFalse(hasattr(d, "UploadWorker"))
@@ -158,6 +162,66 @@ class Stability(unittest.TestCase):
                 self.w.log_writer.log(label)
             self.w.log_writer.stop_logging()
             self.assertEqual(path.read_text(), label * 500)
+
+    def basic_device(self):
+        w = self.w
+        w.rx_worker.stop()
+        w.rx_worker.wait()
+        w.port_combo.addItem("SIM")
+        w.port_combo.setCurrentText("SIM")
+        w.baud_combo.setCurrentText("9600")
+        device = Mock(port="SIM", baudrate=9600, is_open=True)
+        device.write.side_effect = len
+        w.io_mgr.serial_conn = device
+        w._set_console_state("UNKNOWN")
+        return device
+
+    def test_input_guard(self):
+        w = self.w
+        device = self.basic_device()
+        w._protocol("Download")
+        device.write.assert_not_called()
+        w._on_rx_data(b"Rea")
+        w._on_rx_data(b"dy.\r\n")
+        self.assertTrue(w.upload_button.isEnabled())
+        w.btn_run.click()
+        self.assertEqual(w.console_state, "RUNNING")
+        w._on_rx_data(b"RUN\r\nN")
+        w._on_rx_data(b"=")
+        self.assertEqual(w.console_state, "INPUT?")
+        self.assertFalse(w.upload_button.isEnabled())
+        device.write.reset_mock()
+        for action in ("DISASM", "Download", "Upload", "Verify", "Login"):
+            w._protocol(action)
+        w._send_command("NEW")
+        w.cmd_input.setText("DISASM")
+        w._send_terminal_line()
+        device.write.assert_not_called()
+        w.cmd_input.setText("5")
+        w._send_terminal_line()
+        device.write.assert_called_once_with(b"5\r\n")
+        w._on_rx_data(b"5\r\n120\r\nN=")
+        w.break_btn.click()
+        self.assertEqual(device.write.call_args.args[0], b"BREAK\r\n")
+        self.assertFalse(w.upload_button.isEnabled())
+        w._on_rx_data(b"BREAK\r\n*** BREAK ***\r\nReady.\r")
+        self.assertFalse(w.upload_button.isEnabled())
+        w._on_rx_data(b"\n")
+        self.assertTrue(w.upload_button.isEnabled())
+        w._disconnect()
+        self.assertFalse(w.upload_button.isEnabled())
+
+    def test_empty_download_preserves_tab(self):
+        from types import SimpleNamespace
+        w = self.w
+        self.basic_device()
+        self.tab.editor.insertPlainText("10 END")
+        w.transfer = SimpleNamespace(error="", diff="", download="", disasm=None,
+                                     result="OK", backup=None, deleteLater=lambda: None)
+        w._protocol_done()
+        self.assertIs(w._current_tab(), self.tab)
+        self.assertTrue(self.tab.is_modified())
+        self.assertIn("0 satır", w.protocol_label.text())
 
     def test_port_lock(self):
         w = self.w

@@ -234,6 +234,7 @@ class Protocol(unittest.TestCase):
                 return len(data)
             device.write.side_effect = write
             w.io_mgr.serial_conn = device
+            w._on_rx_data(b"Ready.\r\n")
             ticks = []
             timer = d.QTimer(w)
             timer.timeout.connect(lambda: ticks.append(time.monotonic()))

@@ -36,7 +36,7 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.5.0"
+VERSION = "4.5.1"
 BUILD = "DISASM 1"
 from protocol1 import Transfer, read_key
 from themes import THEMES, stylesheet
@@ -708,7 +708,10 @@ class AdvancedIDEWindow(QMainWindow):
         self.log_writer.failed.connect(self._log_failed)
         self.log_file_path   = ""
 
+        self.console_state = "OFFLINE"
+        self._console_tail = b""
         self._build_ui()
+        self._set_console_state("OFFLINE")
         self._apply_theme()
         self._apply_terminal_limits()
 
@@ -756,6 +759,7 @@ class AdvancedIDEWindow(QMainWindow):
         tools_menu.addSeparator()
         act(tools_menu,"Send NEW",     None, lambda: self._send_command("NEW"))
         act(tools_menu,"Send LIST",    None, lambda: self._send_command("LIST"))
+        act(tools_menu, "BREAK", "Ctrl+Shift+B", lambda: self._send_command("BREAK"))
         act(tools_menu,"Send RUN",     None, lambda: self._send_command("RUN"))
         tools_menu.addSeparator()
         act(tools_menu,"Reset RX/TX counters",None, self._reset_counters)
@@ -796,6 +800,12 @@ class AdvancedIDEWindow(QMainWindow):
         self.protocol_label.setWordWrap(True)
         auth_row = QHBoxLayout()
         root.addLayout(auth_row)
+        self.board_state = QLabel()
+        auth_row.addWidget(self.board_state)
+        self.break_btn = QPushButton("BREAK")
+        self.break_btn.setToolTip("Programı durdurur. BASIC kaynak kodunu silmez. CONT ile sürdürülemez.")
+        self.break_btn.clicked.connect(lambda: self._send_command("BREAK"))
+        auth_row.addWidget(self.break_btn)
         auth_row.addWidget(self.protocol_label, 1)
         self.auth_label = QLabel("AUTH • —")
         auth_row.addWidget(self.auth_label)
@@ -1218,6 +1228,8 @@ class AdvancedIDEWindow(QMainWindow):
                 self.io_mgr.connect_tcp(self.ip_input.text().strip(),
                                         int(self.tcp_port_input.text().strip()))
             self._reset_decoder()
+            self._console_tail = b""
+            self._set_console_state("UNKNOWN")
             self._lock_connection(True)
             if mode == "Serial":
                 self.settings.last_port = port
@@ -1236,7 +1248,7 @@ class AdvancedIDEWindow(QMainWindow):
     def _connection_lost(self, message):
         if not self.io_mgr.is_connected():
             self._disconnect()
-            self._insert_text(self.terminal_text, f"[!] {message}\n", True)
+            self._protocol_note(f"Bağlantı kesildi. USB bağlantısını ve port kullanımını kontrol edin. {message}")
 
     def _upload_busy(self):
         if self.transfer is not None:
@@ -1247,6 +1259,8 @@ class AdvancedIDEWindow(QMainWindow):
     def _disconnect(self):
         self._cancel_upload()
         self.io_mgr.disconnect()
+        self._console_tail = b""
+        self._set_console_state("OFFLINE")
         self._refresh_auth()
         self._lock_connection(False)
         self.connect_btn.setText("Start Monitoring")
@@ -1263,8 +1277,54 @@ class AdvancedIDEWindow(QMainWindow):
             s.dtr = False; s.rts = False
         except Exception: pass
 
+    def _is_basic_port(self):
+        port = self.io_mgr.serial_conn
+        return bool(port and port.is_open and port.baudrate == 9600)
+
+    def _set_console_state(self, state):
+        self.console_state = state
+        basic = self._is_basic_port()
+        self.board_state.setText(state if basic or state == "OFFLINE" else "TERMINAL")
+        self.break_btn.setEnabled(basic and self.transfer is None)
+        for button in self.protocol_buttons:
+            button.setEnabled(basic and state == "READY" and self.transfer is None)
+        if state == "BREAK…":
+            self.protocol_label.setText("BREAK gönderildi • Ready. bekleniyor")
+        elif basic and state in ("UNKNOWN", "INPUT?", "RUNNING", "WAIT"):
+            self.protocol_label.setText("Ready. bekleniyor • Girdi yazın veya programı durdurmak için BREAK kullanın.")
+        elif state == "READY":
+            self.protocol_label.setText("Ready. • Protokol işlemleri kullanılabilir.")
+        elif state == "OFFLINE":
+            self.protocol_label.setText("Protocol 1 • 9600 baud")
+
+    def _observe_console(self, data):
+        if not self._is_basic_port() or self.transfer is not None:
+            return
+        parts = (self._console_tail + data).split(b"\n")
+        self._console_tail = parts.pop()[-256:]
+        state = self.console_state
+        for line in parts:
+            if line.rstrip(b"\r") == b"Ready.":
+                state = "READY"
+            elif line.strip() and state == "READY":
+                state = "WAIT"
+        tail = self._console_tail.strip()
+        if tail.endswith((b"=", b"?", b":")):
+            state = "INPUT?"
+        elif tail and state == "READY":
+            state = "WAIT"
+        if state != self.console_state:
+            self._set_console_state(state)
+
+    def _require_ready(self):
+        if self.console_state == "READY":
+            return True
+        self._protocol_note("Komut gönderilmedi. Ready. bekleyin veya durdurmak için BREAK kullanın.")
+        return False
+
     # ---- Send command ----
     def _write_console(self, payload):
+        original = payload
         session = self.io_mgr.session
         if self.io_mgr.auth_required and not session:
             raise PermissionError("Login gerekli")
@@ -1275,9 +1335,19 @@ class AdvancedIDEWindow(QMainWindow):
             payload = session.sign(command) + b"\r"
         self.io_mgr.write(payload)
         self.tx_total += len(payload)
+        if self._is_basic_port():
+            self._console_tail = b""
+            cmd = original.strip().upper()
+            state = "RUNNING" if cmd in (b"RUN", b"CONT") else "WAIT"
+            self._set_console_state("BREAK…" if cmd == b"BREAK" else state)
 
     def _send_command(self, cmd: str):
         if self._upload_busy(): return
+        if cmd == "BREAK":
+            if not self._is_basic_port():
+                return
+        elif self._is_basic_port() and not self._require_ready():
+            return
         try:
             payload = (cmd + "\r\n").encode("utf-8")
             self._write_console(payload)
@@ -1308,6 +1378,7 @@ class AdvancedIDEWindow(QMainWindow):
     def _on_rx_data(self, data: bytes):
         if not data: return
         self.rx_total += len(data)
+        self._observe_console(data)
 
         hex_lines, self.hex_rx_offset = hex_dump_lines(data, self.hex_rx_offset)
         if hex_lines:
@@ -1352,6 +1423,10 @@ class AdvancedIDEWindow(QMainWindow):
         if not line: return
         try:
             payload = build_payload_from_line(line, self.settings)
+            if self._is_basic_port() and re.match(
+                    rb"^(DISASM|ECHO|INFO|SIZE|LIST|CRC32|VERIFY|UPLOAD|NEW|RUN|CONT|LOGIN|LOGOUT|AUTH)(?:\s|$)",
+                    payload.strip(), re.I) and not self._require_ready():
+                return
             self._write_console(payload)
             self._insert_text(self.terminal_text, "> " + line + "\n", True)
             hex_lines, self.hex_tx_offset = hex_dump_lines(payload, self.hex_tx_offset)
@@ -1376,6 +1451,8 @@ class AdvancedIDEWindow(QMainWindow):
                 port.port != self.port_combo.currentText() or self.baud_combo.currentText() != "9600"):
             self._protocol_note("Protokol 1 için 9600 baud seri bağlantı açın.")
             return
+        if not self._require_ready():
+            return
         if self.io_mgr.auth_required and not self.io_mgr.session and action != "Login":
             self._protocol_note("AUTH • Login gerekli")
             return
@@ -1398,11 +1475,14 @@ class AdvancedIDEWindow(QMainWindow):
             except ValueError as exc:
                 self._protocol_note(str(exc))
                 return
+        if not self._require_ready() or self.io_mgr.serial_conn is not port:
+            return
         worker.sent.connect(self._count_upload)
         worker.progress.connect(self._on_upload_progress)
         worker.status.connect(self._protocol_note)
         worker.finished.connect(self._protocol_done)
         self.transfer = self.rx_worker.transfer = worker
+        self._set_console_state("BUSY")
         for button in self.protocol_buttons + [self.connect_btn]:
             button.setEnabled(False)
         self.progress.setRange(0, 0)
@@ -1415,12 +1495,18 @@ class AdvancedIDEWindow(QMainWindow):
         self.transfer = self.rx_worker.transfer = None
         self._auth_rx = ""
         self._refresh_auth()
-        for button in self.protocol_buttons + [self.connect_btn]:
-            button.setEnabled(True)
+        self.connect_btn.setEnabled(True)
+        self._console_tail = b""
+        if self._is_basic_port():
+            self._set_console_state("UNKNOWN" if worker.error else "READY")
+        else:
+            self._set_console_state("OFFLINE")
         self.progress.setRange(0, 1)
         self.progress.setValue(0 if worker.error or worker.diff else 1)
         self.progress.setFormat("Error" if worker.error else "Different" if worker.diff else "Done")
-        if worker.download is not None:
+        if worker.download == "":
+            worker.result = "Kart belleğinde BASIC programı yok • 0 satır. Editör korunuyor."
+        elif worker.download is not None:
             self._new_tab()
             tab = self._current_tab()
             tab.editor.setPlainText(worker.download)
