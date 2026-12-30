@@ -36,7 +36,7 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.5.1"
+VERSION = "4.5.2"
 BUILD = "DISASM 1"
 from protocol1 import Transfer, read_key
 from themes import THEMES, stylesheet
@@ -65,6 +65,7 @@ def _default_config_path() -> str:
 
 @dataclass
 class Settings:
+    auto_status: bool = True
     default_mode: str        = "Serial"
     last_port: str = ""
     default_baud: int        = 9600
@@ -352,6 +353,9 @@ class ConfigDialog(QDialog):
         self.theme_combo.addItems(list(THEMES))
         self.theme_combo.setCurrentText(settings.theme)
         layout.addRow("Theme:", self.theme_combo)
+        self.auto_status = QCheckBox("yaZEKA auto status (9600 baud)")
+        self.auto_status.setChecked(settings.auto_status)
+        layout.addRow(self.auto_status)
         self.send_mode    = QComboBox(); self.send_mode.addItems(["ASCII","HEX"])
         self.eol          = QComboBox(); self.eol.addItems(["None","CR","LF","CRLF","Custom"])
         self.custom_eol   = QLineEdit()
@@ -416,6 +420,7 @@ class ConfigDialog(QDialog):
     def apply_to_settings(self):
         s = replace(self.settings)
         s.theme = self.theme_combo.currentText()
+        s.auto_status = self.auto_status.isChecked()
         s.send_mode      = self.send_mode.currentText()
         s.eol            = self.eol.currentText()
         s.custom_eol     = self.custom_eol.text()
@@ -708,6 +713,12 @@ class AdvancedIDEWindow(QMainWindow):
         self.log_writer.failed.connect(self._log_failed)
         self.log_file_path   = ""
 
+        self.probe_timer = QTimer(self)
+        self.probe_timer.setSingleShot(True)
+        self.probe_timer.timeout.connect(self._probe_status)
+        self._probe_buffer = b""
+        self._status_supported = False
+        self._probes = 0
         self.console_state = "OFFLINE"
         self._console_tail = b""
         self._build_ui()
@@ -1173,6 +1184,8 @@ class AdvancedIDEWindow(QMainWindow):
     def _open_config(self):
         dlg = ConfigDialog(self, self.settings)
         if dlg.exec():
+            self._probes = 0
+            self._set_console_state(self.console_state)
             self._apply_theme()
             self.settings_mgr.save()
             self.lang_combo.setCurrentText(self.settings.default_language)
@@ -1229,6 +1242,9 @@ class AdvancedIDEWindow(QMainWindow):
                                         int(self.tcp_port_input.text().strip()))
             self._reset_decoder()
             self._console_tail = b""
+            self._status_supported = False
+            self._probe_buffer = b""
+            self._probes = 0
             self._set_console_state("UNKNOWN")
             self._lock_connection(True)
             if mode == "Serial":
@@ -1281,24 +1297,77 @@ class AdvancedIDEWindow(QMainWindow):
         port = self.io_mgr.serial_conn
         return bool(port and port.is_open and port.baudrate == 9600)
 
+    def _probe_status(self):
+        if (not self.settings.auto_status or not self._is_basic_port() or
+                self.transfer is not None or self.console_state in ("READY", "OFFLINE")):
+            return
+        if not self._status_supported and self._probes >= 3:
+            if self.console_state == "UNKNOWN":
+                self.protocol_label.setText("Durum yanıtı yok. Ready. bekleyin veya BREAK ile durdurun.")
+            return
+        try:
+            # ENQ only. No CR/LF, no BASIC command, no authentication counter.
+            self.io_mgr.write(b"\x05")
+            self.tx_total += 1
+            self._probes += 1
+            self.probe_timer.start(1200)
+        except (OSError, RuntimeError) as exc:
+            self._protocol_note(f"Durum sorgusu başarısız: {exc}")
+
+    def _status_stream(self, data):
+        if not self.settings.auto_status or not self._is_basic_port() or self.transfer:
+            return data
+        data = self._probe_buffer + data
+        self._probe_buffer = b""
+        visible = bytearray()
+        while b"\x02" in data:
+            prefix, _, rest = data.partition(b"\x02")
+            visible.extend(prefix)
+            self._observe_console(prefix)
+            match = re.match(rb"YZ1 (READY|RUNNING|INPUT|BUSY)\x03", rest)
+            if match:
+                self._status_supported = True
+                self._console_tail = b""
+                self._set_console_state(match[1].decode())
+                data = rest[match.end():]
+            elif any(frame.startswith(rest) for frame in
+                     (b"YZ1 READY\x03", b"YZ1 RUNNING\x03", b"YZ1 INPUT\x03", b"YZ1 BUSY\x03")):
+                self._probe_buffer = b"\x02" + rest
+                data = b""
+            else:
+                visible.append(2)
+                data = rest
+        self._observe_console(data)
+        return bytes(visible) + data
+
     def _set_console_state(self, state):
+        previous = self.console_state
         self.console_state = state
         basic = self._is_basic_port()
+        self.probe_timer.stop()
+        if basic and self.settings.auto_status and self.transfer is None and state not in ("READY", "OFFLINE"):
+            self.probe_timer.start(1000 if self._status_supported else 250)
         self.board_state.setText(state if basic or state == "OFFLINE" else "TERMINAL")
         self.break_btn.setEnabled(basic and self.transfer is None)
         for button in self.protocol_buttons:
             button.setEnabled(basic and state == "READY" and self.transfer is None)
-        if state == "BREAK…":
+        if state == "UNKNOWN" and self.settings.auto_status:
+            self.protocol_label.setText("Cihaz durumu sorgulanıyor…")
+        elif state == "INPUT":
+            self.protocol_label.setText("INPUT • Terminale değer girin veya BREAK ile durdurun.")
+        elif state == "BUSY":
+            self.protocol_label.setText("Cihaz meşgul • Durum bekleniyor")
+        elif state == "BREAK…":
             self.protocol_label.setText("BREAK gönderildi • Ready. bekleniyor")
         elif basic and state in ("UNKNOWN", "INPUT?", "RUNNING", "WAIT"):
             self.protocol_label.setText("Ready. bekleniyor • Girdi yazın veya programı durdurmak için BREAK kullanın.")
-        elif state == "READY":
+        elif state == "READY" and previous != "READY":
             self.protocol_label.setText("Ready. • Protokol işlemleri kullanılabilir.")
         elif state == "OFFLINE":
             self.protocol_label.setText("Protocol 1 • 9600 baud")
 
     def _observe_console(self, data):
-        if not self._is_basic_port() or self.transfer is not None:
+        if not data or not self._is_basic_port() or self.transfer is not None:
             return
         parts = (self._console_tail + data).split(b"\n")
         self._console_tail = parts.pop()[-256:]
@@ -1378,12 +1447,16 @@ class AdvancedIDEWindow(QMainWindow):
     def _on_rx_data(self, data: bytes):
         if not data: return
         self.rx_total += len(data)
-        self._observe_console(data)
-
         hex_lines, self.hex_rx_offset = hex_dump_lines(data, self.hex_rx_offset)
         if hex_lines:
             self._insert_text(self.hex_rx, "\n".join(hex_lines) + "\n", self.settings.terminal_autoscroll)
 
+        if self.settings.auto_status:
+            data = self._status_stream(data)
+        else:
+            self._observe_console(data)
+        if not data:
+            return
         decoded = self._decoder.decode(data)
         if self.io_mgr.session and self.transfer is None:
             buf = getattr(self, "_auth_rx", "") + decoded
@@ -1683,6 +1756,7 @@ class AdvancedIDEWindow(QMainWindow):
                 "Kaydedilmemiş sekmeler:\n- " + "\n- ".join(modified) + "\n\nÇıkılsın mı?")
             if res != QMessageBox.StandardButton.Yes:
                 event.ignore(); return
+        self.probe_timer.stop()
         self.rate_timer.stop()
         self.rx_worker.stop()
         self.rx_worker.wait()

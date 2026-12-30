@@ -176,6 +176,40 @@ class Stability(unittest.TestCase):
         w._set_console_state("UNKNOWN")
         return device
 
+    def test_auto_status(self):
+        w = self.w
+        device = self.basic_device()
+        self.assertTrue(w.probe_timer.isActive())
+        w._probe_status()
+        device.write.assert_called_once_with(b"\x05")
+        for byte in b"\x02YZ1 READY\x03":
+            w._on_rx_data(bytes([byte]))
+        self.assertTrue(w.upload_button.isEnabled())
+        self.assertFalse(w.probe_timer.isActive())
+        self.assertEqual(w.terminal_text.toPlainText(), "")
+        w.btn_run.click()
+        w._on_rx_data(b"N=\x02YZ1 IN")
+        w._on_rx_data(b"PUT\x03")
+        self.assertEqual(w.console_state, "INPUT")
+        self.assertTrue(w.terminal_text.toPlainText().endswith("N="))
+        self.assertFalse(w.upload_button.isEnabled())
+        w._on_rx_data(b"\x02YZ1 RUNNING\x03\x02YZ1 READY\x03")
+        self.assertTrue(w.upload_button.isEnabled())
+        device.write.reset_mock()
+        w._probe_status()
+        device.write.assert_not_called()
+
+    def test_probe_fallback(self):
+        w = self.w
+        device = self.basic_device()
+        for _ in range(5):
+            w._probe_status()
+        self.assertEqual(device.write.call_count, 3)
+        self.assertFalse(w.upload_button.isEnabled())
+        w.settings.auto_status = False
+        w._probe_status()
+        self.assertEqual(device.write.call_count, 3)
+
     def test_input_guard(self):
         w = self.w
         device = self.basic_device()
