@@ -36,8 +36,8 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.3.0"
-BUILD = "2026-12-17"
+VERSION = "4.4.0"
+BUILD = "DISASM 1"
 from protocol1 import Transfer, read_key
 
 
@@ -714,6 +714,7 @@ class AdvancedIDEWindow(QMainWindow):
         act(file_menu, "Close Tab", "Ctrl+W",       self._close_current_tab)
         act(cfg_menu,  "Settings",  None,           self._open_config)
         act(tools_menu,"Upload","Ctrl+U", lambda: self._protocol("Upload"))
+        act(tools_menu,"DISASM","Ctrl+Shift+D", lambda: self._protocol("DISASM"))
         act(tools_menu,"Cancel Upload",None,        self._cancel_upload)
         tools_menu.addSeparator()
         act(tools_menu,"Send NEW",     None, lambda: self._send_command("NEW"))
@@ -758,7 +759,7 @@ class AdvancedIDEWindow(QMainWindow):
         auth_row.addWidget(self.protocol_label, 1)
         self.auth_label = QLabel("AUTH • —")
         auth_row.addWidget(self.auth_label)
-        for op in ("Login", "Logout"):
+        for op in ("DISASM", "Login", "Logout"):
             button = QPushButton(op)
             button.clicked.connect(lambda checked=False, action=op: self._protocol(action))
             auth_row.addWidget(button)
@@ -1390,6 +1391,25 @@ class AdvancedIDEWindow(QMainWindow):
             tab.editor.setPlainText(worker.download)
             tab.editor.document().setModified(True)
             self._refresh_tab_titles()
+        if worker.disasm is not None:
+            dialog = QDialog(self)
+            dialog.setWindowTitle("DISASM • yaZEKA BASIC")
+            dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            layout = QVBoxLayout(dialog)
+            layout.addWidget(QLabel("Karttaki program • Salt okunur • Önbellek tüm oturuma aittir"))
+            tabs = QTabWidget()
+            layout.addWidget(tabs)
+            code, cache = worker.disasm
+            for name, content in (("Komutlar", "LINE HEX COMMAND OPERAND"+chr(10)+code),
+                                  ("Postfix", cache or "Önbellek boş")):
+                view = QPlainTextEdit()
+                view.setReadOnly(True)
+                view.setFont(QFont("Consolas", 11))
+                view.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+                view.setPlainText(content)
+                tabs.addTab(view, name)
+            dialog.resize(850, 520)
+            dialog.show()
         if worker.diff:
             dialog = QDialog(self)
             dialog.setWindowTitle("Compare • − cihaz / + editör (işlem başlangıcı)")

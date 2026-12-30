@@ -91,7 +91,7 @@ class Validation(unittest.TestCase):
 class Protocol(unittest.TestCase):
     def setUp(self):
         self.root = Path(os.environ["YAZEKA_ROOT"])
-        self.bridge = Bridge(self.root / ".pio" / "bridge.exe")
+        self.bridge = Bridge(self.root / ".pio" / os.getenv("YAZEKA_BRIDGE", "bridge.exe"))
         self.addCleanup(self.bridge.close)
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -200,6 +200,17 @@ class Protocol(unittest.TestCase):
         self.assertFalse(any(cmd.startswith(b"UPLOAD") for cmd in self.bridge.commands))
         self.assertTrue(self.bridge.echo)
 
+    def test_disasm(self):
+        empty = self.perform("DISASM")
+        self.assertEqual(empty.disasm, ("", ""))
+        self.assertEqual(self.bridge.commands, [b"DISASM"])
+        self.perform("Upload", "10 LET A=2+3*4\n20 PRINT A\n30 END")
+        self.perform("ECHO OFF")
+        job = self.perform("DISASM")
+        self.assertIn("10 12 LET A=2+3*4", job.disasm[0])
+        self.assertFalse(self.bridge.echo)
+        self.assertEqual(self.perform("Download").download, "10 LET A=2+3*4\n20 PRINT A\n30 END\n")
+
     def test_gui(self):
         with patch.object(d, "_default_config_path", return_value=str(self.path.with_suffix(".json"))):
             w = d.AdvancedIDEWindow()
@@ -227,7 +238,7 @@ class Protocol(unittest.TestCase):
             timer = d.QTimer(w)
             timer.timeout.connect(lambda: ticks.append(time.monotonic()))
             timer.start(50)
-            for action in ("Upload", "Verify", "Download"):
+            for action in ("Upload", "Verify", "Download", "DISASM"):
                 with patch.object(d.QMessageBox, "question", return_value=d.QMessageBox.StandardButton.Yes):
                     w._protocol(action)
                 end = time.monotonic()+30
@@ -236,6 +247,11 @@ class Protocol(unittest.TestCase):
                     time.sleep(.005)
                 self.assertIsNone(w.transfer)
                 self.assertNotIn("Hata", w.protocol_label.text())
+            dialog = next(x for x in w.findChildren(d.QDialog) if x.windowTitle().startswith("DISASM"))
+            views = dialog.findChildren(d.QPlainTextEdit)
+            self.assertEqual(len(views), 2)
+            self.assertTrue(all(view.isReadOnly() for view in views))
+            self.assertTrue(any("9999 05 END" in view.toPlainText() for view in views))
             self.assertGreater(len(ticks), 10)
             self.assertIsNot(tab, w._current_tab())
             self.assertTrue(tab.is_modified())

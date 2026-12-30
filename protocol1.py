@@ -104,6 +104,7 @@ class Transfer(QThread):
         self.overflow = threading.Event()
         self.cancelled = threading.Event()
         self.timeout = 5
+        self.disasm = None
         self.result = self.error = self.diff = ""
         self.download = self.backup = None
         self.cleanup = False
@@ -244,6 +245,17 @@ class Transfer(QThread):
             return "AUTH • LOCKED"
         if getattr(self.io, "auth_required", False) and not self.session:
             raise PermissionError("Login gerekli")
+        if action == "DISASM":
+            # A single read-only command, including when console echo is on.
+            reply = self.request(b"DISASM").removeprefix(b"DISASM\n")
+            header = b"DISASM 1\nLINE HEX COMMAND OPERAND\n"
+            if not reply.startswith(header) or not reply.endswith(b"END DISASM\n"):
+                raise ValueError("DISASM yanıtı geçersiz. Kart yazılımını ve Ready. durumunu kontrol edin.")
+            code, marker, cache = reply[len(header):-len(b"END DISASM\n")].partition(b"POSTFIX CACHE\n")
+            if not marker:
+                raise ValueError("DISASM eksik")
+            self.disasm = (code.decode(errors="replace"), cache.decode(errors="replace"))
+            return f"DISASM • {len(code.splitlines())} komut"
         if self.session and action == "ECHO ON":
             raise ValueError("AUTH oturumunda ECHO kapalıdır")
         local = None

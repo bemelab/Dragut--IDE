@@ -11,6 +11,14 @@ python -m pip install PyQt6 pyserial
 python "dragut IDE.py"
 ```
 
+## 4.4.0 · DISASM
+
+yaZEKA BASIC d5662f2 veya DISASM destekli daha yeni kart yazılımı gerekir. Kart Ready. durumundayken DISASM düğmesini ya da Ctrl+Shift+D kısayolunu kullanın. INPUT beklerken göndermeyin, yanıt program girdisi sayılabilir.
+
+Komutlar sekmesi karttaki derlenmiş programın satır numarasını, hex opcode değerini, komut adını ve operandını gösterir. 00 UNKNOWN örtük atamalarda da görülür. Postfix sekmesi oturumun mevcut ifade önbelleğini gösterir. Buradaki indeksler BASIC satır numarası değildir. DISASM ifadeleri hesaplamaz ve editördeki değişiklikleri karta göndermez.
+
+Simülasyon testleri için güncel kaynakla derlenmiş .pio/bridge.exe kullanın. Alternatif köprü dosyasını YAZEKA_BRIDGE ortam değişkeniyle seçebilirsiniz.
+
 ## 4.3.0 · Smart Upload ve isteğe bağlı AUTH
 
 **Upload** önce cihazdaki programı doğrular ve değişiklik varsa yedekler. INFO yanıtında PATCH varsa ve değişiklikler tam yüklemeden daha küçükse önce silinen, sonra eklenen ve değişen satırları gönderir. Diğer durumlarda tam aktarım kullanır. PATCH reddedilirse durur. İşlem sonunda CRC32 ve LIST ile tam içerik denetlenir. Yalnızca gönderim kısalır, kartın programı yine bütünüyle okunur.
@@ -39,7 +47,7 @@ YAZEKA_ROOT ortam değişkenini .pio/bridge.exe ve .pio/authbridge.exe içeren y
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.3.0 --add-data "dragut.png;." "dragut IDE.py"
+python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.4.0 --add-data "dragut.png;." "dragut IDE.py"
 ```
 
 ## Eski sürümler
