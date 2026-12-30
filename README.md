@@ -2,13 +2,15 @@
 
 <img src="dragut_1.png" alt="Dragut IDE logo" width="180" align="right">
 
-Gömülü sistemler için geliştirme ortamı. Güncel sürüm [dragut IDE.py](<dragut IDE.py>) dosyasıdır.
+A development environment for embedded systems, with verified program transfer for [yaZEKA BASIC](https://github.com/bemelab/yaZEKA-BASIC-for-esp32) on the ESP32. The current version is [dragut IDE.py](<dragut IDE.py>).
 
-![Dragut IDE: BASIC editor above, terminal with LIST and RUN output below](docs/images/main-window.png)
+![Dragut IDE 4.4.0: a BASIC program uploaded and verified, with LIST and RUN output in the terminal](docs/images/main-window.png)
 
-## Çalıştırma
+*Version 4.4.0 after an Upload. The screenshots were taken with the yaZEKA interpreter built for the PC on a simulated serial port, not with a board. Menus and buttons are in English; some messages are still in Turkish.*
 
-Proje klasöründe Python 3 ile aşağıdaki komutları çalıştırın.
+## Run it
+
+With Python 3, in the project folder:
 
 ```powershell
 python -m pip install PyQt6 pyserial
@@ -17,47 +19,54 @@ python "dragut IDE.py"
 
 ## 4.4.0 · DISASM
 
-yaZEKA BASIC d5662f2 veya DISASM destekli daha yeni kart yazılımı gerekir. Kart Ready. durumundayken DISASM düğmesini ya da Ctrl+Shift+D kısayolunu kullanın. INPUT beklerken göndermeyin, yanıt program girdisi sayılabilir.
+Needs yaZEKA BASIC d5662f2 or newer board firmware with DISASM support. When the board is at `Ready.`, use the **DISASM** button or Ctrl+Shift+D. Do not send it while the program waits for INPUT: it can be taken as program input.
 
-Komutlar sekmesi karttaki derlenmiş programın satır numarasını, hex opcode değerini, komut adını ve operandını gösterir. 00 UNKNOWN örtük atamalarda da görülür. Postfix sekmesi oturumun mevcut ifade önbelleğini gösterir. Buradaki indeksler BASIC satır numarası değildir. DISASM ifadeleri hesaplamaz ve editördeki değişiklikleri karta göndermez.
+![DISASM window: line number, hex opcode, command and operand of the program on the board](docs/images/disasm.png)
 
-Simülasyon testleri için güncel kaynakla derlenmiş .pio/bridge.exe kullanın. Alternatif köprü dosyasını YAZEKA_BRIDGE ortam değişkeniyle seçebilirsiniz.
+The first tab (*Komutlar*, commands) shows the line number, hex opcode, command name and operand of the compiled program on the board. `00 UNKNOWN` also appears for implicit assignments. The *Postfix* tab shows the expression cache of the session; its indexes are not BASIC line numbers. DISASM does not evaluate expressions and does not send editor changes to the board.
 
-## 4.3.0 · Smart Upload ve isteğe bağlı AUTH
+For the simulation tests, use a `.pio/bridge.exe` built from the current source. The `YAZEKA_BRIDGE` environment variable selects another bridge file.
 
-**Upload** önce cihazdaki programı doğrular ve değişiklik varsa yedekler. INFO yanıtında PATCH varsa ve değişiklikler tam yüklemeden daha küçükse önce silinen, sonra eklenen ve değişen satırları gönderir. Diğer durumlarda tam aktarım kullanır. PATCH reddedilirse durur. İşlem sonunda CRC32 ve LIST ile tam içerik denetlenir. Yalnızca gönderim kısalır, kartın programı yine bütünüyle okunur.
+## 4.3.0 · Smart Upload and optional AUTH
 
-Açık cihazlarda Login gerekmez. Korumalı cihazda **Login** ile mevcut LocalAuthKey.h dosyasını seçin. Uygulama anahtarı ayarlara yazmaz. Komutlar ve her tekrar ayrı HMAC-SHA256 imzası alır. İmzalı terminalde satır başına tek yazdırılabilir ASCII komutu kullanın. ECHO kapalı kalır. 300 saniyelik hareketsizlikte yeniden Login gerekir. Bağlantıyı kapatmadan önce **Logout** kullanın. Oturum yalnızca komutları doğrular, yanıtları doğrulamaz ve seri hattı şifrelemez.
+**Upload** first verifies the program on the device and backs it up if there are changes. If the INFO reply lists PATCH and the changes are smaller than a full upload, it sends the deleted lines first, then the added and changed ones. Otherwise it uses a full transfer. If PATCH is rejected, it stops. At the end the whole content is checked with CRC32 and LIST. Only the sending gets shorter; the program on the board is still read in full.
 
-## 4.2.1 · 17 Aralık 2026
+Open devices need no Login. On a protected device, press **Login** and select your existing `LocalAuthKey.h`. The application does not write the key to its settings. Every command, and every retry, gets its own HMAC-SHA256 signature. In the signed terminal, use one printable ASCII command per line. ECHO stays off. After 300 seconds of inactivity you have to Login again. Use **Logout** before closing the connection. The session authenticates commands only: it does not authenticate replies and does not encrypt the serial line.
 
-### yaZEKA BASIC 1.21 • Protokol 1
+## 4.2.1 · 17 December 2026
 
-1. Diğer uygulamada seri izlemeyi durdurun. Kart boşta ve INPUT beklemiyorken 9600 baud ile bağlanın. **No reset** işaretli kalsın. Program RAM'de olduğundan kartı yeniden başlatmayın.
-2. **INFO/SIZE** ile protokol ve program boyutunu kontrol edin. **CRC32** cihaz özetini gösterir. **ECHO ON/OFF** kalıcı oturum tercihini değiştirir. Diğer işlemler önceki echo durumuna döner.
-3. **Download** doğrulanmış programı yeni, kaydedilmemiş sekmeye açar. **Verify** ve **Compare / Diff** cihaz ve editör metnini karşılaştırır. Eksi işareti cihazı, artı işareti editörü gösterir.
-4. **Upload** (Ctrl+U) işlem başındaki editör içeriğini kullanır. Aynı programı atlar. Farklıysa öncelikle cihaz programını kaynak dosyanın yanına, adsız sekmelerde kullanıcı dizinindeki Dragut Backups klasörüne tarihli .bak.bas olarak kaydeder. Yedek başarısızsa yazmaz. Başarılı değişim karttaki değişkenleri sıfırlar.
-5. Satır numaraları benzersiz, artan ve pozitif olmalıdır. En fazla 1000 satır ve satır başına 512 yazdırılabilir ASCII karakteri desteklenir. Numara ile kaynak arasına tek boşluk koyun. Satır sonunda boşluk bırakmayın.
-6. Her çerçeve için numaralı ACK ve Ready. beklenir. Hatalı yanıtlar üç kez daha denenir. Cancel sırasında mevcut yanıtın tamamlanması beklenebilir. UPLOAD END sonrasında iptal veya bağlantı kesintisinde kart programı değişmiş olabilir. Tekrar yüklemeden **Verify** kullanın.
+### yaZEKA BASIC 1.21 • Protocol 1
 
-Upload yalnızca Protokol 1 kullanır. Otomatik NEW göndermez. Manuel NEW komutu cihazdaki programı siler. Terminalin ASCII, HEX ve satır sonu ayarları yalnızca elle gönderilen terminal verilerini etkiler.
+1. Stop serial monitoring in any other application. Connect at 9600 baud while the board is idle and not waiting for INPUT. Leave **No reset** checked. The program is in RAM, so do not restart the board.
+2. **INFO/SIZE** shows the protocol and the program size. **CRC32** shows the checksum of the program on the device. **ECHO ON/OFF** changes the persistent session preference; the other operations restore the previous echo state.
+3. **Download** opens the verified program in a new, unsaved tab. **Verify** and **Compare / Diff** compare the device with the editor. A minus sign marks the device, a plus sign the editor.
+4. **Upload** (Ctrl+U) uses the editor content at the start of the operation. It skips an identical program. If the program differs, it first saves the device program as a dated `.bak.bas` file next to the source file or, for untitled tabs, in the `Dragut Backups` folder in your user directory. If the backup fails, nothing is written. A successful change resets the variables on the board.
+5. Line numbers must be unique, ascending and positive. At most 1000 lines are supported, with 512 printable ASCII characters per line. Put a single space between the number and the source, and no spaces at the end of a line.
+6. Every frame waits for a numbered ACK and `Ready.`. Bad replies are retried three more times. Cancel may have to wait for the current reply to finish. If you cancel or lose the connection after UPLOAD END, the program on the board may already have changed: use **Verify** before uploading again.
 
-### Çevrimdışı testler
+Upload uses Protocol 1 only. It does not send NEW automatically; a manual NEW command deletes the program on the device. The ASCII, HEX and line-ending settings of the terminal affect only data sent by hand from the terminal.
 
-YAZEKA_ROOT ortam değişkenini .pio/bridge.exe ve .pio/authbridge.exe içeren yaZEKA-BASIC-for-esp32 dizinine ayarlayın. Ardından proje klasöründe python -m unittest -v test_dragut test_protocol1 çalıştırın. Değişken tanımsızsa C++ köprüsü gerektiren testler atlanır. EXE açılış kontrolü için --self-test kullanın.
+### Offline tests
 
+Set the `YAZEKA_ROOT` environment variable to the yaZEKA-BASIC-for-esp32 folder that contains `.pio/bridge.exe` and `.pio/authbridge.exe`, then run this in the project folder:
 
-## Windows EXE oluşturma
+```powershell
+python -m unittest -v test_dragut test_protocol1
+```
+
+If the variable is not set, the tests that need the C++ bridge are skipped. Use `--self-test` to check that the EXE starts.
+
+## Build a Windows EXE
 
 ```powershell
 python -m pip install pyinstaller
 python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.4.0 --add-data "dragut.png;." "dragut IDE.py"
 ```
 
-## Eski sürümler
+## Older versions
 
-- [İlk prototipler ve Dragut 5](legacy/)
-- [Dragut 6 ve 7 kaynakları ve PyInstaller dosyaları](legacy/Dragut--IDE/)
-- [BASIC test programı](<legacy/Dragut--IDE/tests/full test.txt>) ve [eski test günlüğü](legacy/Dragut--IDE/tests/log00.txt)
+- [First prototypes and Dragut 5](legacy/)
+- [Dragut 6 and 7 sources and PyInstaller files](legacy/Dragut--IDE/)
+- [BASIC test program](<legacy/Dragut--IDE/tests/full test.txt>) and [old test log](legacy/Dragut--IDE/tests/log00.txt)
 
-İki farklı klasördeki aynı adlı `dragut 6.py` dosyaları ayrı sürümlerdir. Eski derleme çıktıları ve çalıştırılabilir dosyalar kaynak arşivine dahil edilmedi.
+The files named `dragut 6.py` in two different folders are separate versions. Old build output and executables are not included in the source archive.
