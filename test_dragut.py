@@ -176,6 +176,37 @@ class Stability(unittest.TestCase):
         w._set_console_state("UNKNOWN")
         return device
 
+    def test_rate_sync(self):
+        w = self.w
+        device = self.basic_device()
+        w._scan_rates(115200)
+        device.write.assert_called_with(b"\0")
+        w._on_rx_data(b"\x02YZB 9600 READY\x03")
+        self.assertFalse(w.upload_button.isEnabled())
+        from PyQt6.QtTest import QTest
+        QTest.qWait(390)
+        self.assertEqual(device.baudrate, 9600)
+        w._on_rx_data(b"\x02YZB 9600 READY\x03")
+        self.assertTrue(w.baud_combo.isEnabled())
+        for rate in d.RATES:
+            w.settings.save_baud = rate == 115200
+            w._select_rate(w.baud_combo.findText(str(rate)))
+            device.write.assert_called_with(f"BAUD {rate}\r".encode())
+            self.assertFalse(w.upload_button.isEnabled())
+            for b in f"\x02YZB SWITCH {rate}\x03".encode():
+                w._on_rx_data(bytes([b]))
+            self.assertEqual(device.baudrate, rate)
+            device.write.assert_called_with(b"\x07" if w.settings.save_baud else b"\x06")
+            w._on_rx_data(f"\x02YZB OK {rate}\x03".encode())
+            self.assertTrue(w.upload_button.isEnabled())
+            self.assertEqual(w.baud_combo.currentText(), str(rate))
+        w._select_rate(0)
+        w._rate_timeout()
+        w._rate_timeout()
+        w._on_rx_data(b"\x02YZB 9600 INPUT\x03")
+        self.assertFalse(w.baud_combo.isEnabled())
+        self.assertFalse(w.upload_button.isEnabled())
+
     def test_auto_status(self):
         w = self.w
         device = self.basic_device()
@@ -266,6 +297,7 @@ class Stability(unittest.TestCase):
         w.port_combo.setCurrentText("COM3")
         w.baud_combo.setCurrentText("9600")
         w.settings.esp32_reset_on_monitor_start = False
+        w.settings.auto_baud = False
         device = Mock(port="COM3", baudrate=9600, is_open=True)
         with patch.object(d.serial, "Serial", return_value=device):
             w._connect()

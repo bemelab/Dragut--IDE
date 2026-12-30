@@ -8,6 +8,12 @@ A development environment for embedded systems, with verified program transfer f
 
 *Version 4.4.0 after an Upload. The screenshots were taken with the yaZEKA interpreter built for the PC on a simulated serial port, not with a board. Menus and buttons are in English; some messages are still in Turkish.*
 
+## Auto Baud in 4.6.0
+
+Connect to the dedicated yaZEKA serial console with auto status and Auto Baud enabled. Dragut tries the selected speed first and checks a framed reply to a NUL probe. The new firmware defaults to 115200. At READY, select a speed in the toolbar to switch both endpoints without reopening the port. Select Save Baud under Config > Settings before changing speed to persist it on the board. Leave it unchecked for session-only changes. A missing confirmation triggers device recovery at 9600 and a rescan. General USB disconnects require reconnecting.
+
+Disable both automatic options before connecting unrelated serial devices. Scanning sends bytes at multiple baud rates. For a previous firmware without Auto Baud, disable Auto Baud and select 9600 before connecting.
+
 ## Automatic board status in 4.5.2
 
 At 9600 baud Dragut sends ENQ (05 hex) without a newline to check console availability. A supporting board reports READY, INPUT, RUNNING or BUSY. Upload, Download and DISASM become available when idle. No BREAK or reset is sent automatically. Probing stops during transfers and after three unanswered attempts on firmware without status support. Disable yaZEKA auto status under Config > Settings before connecting unrelated serial equipment.
@@ -78,7 +84,7 @@ If the variable is not set, the tests that need the C++ bridge are skipped. Use 
 
 ```powershell
 python -m pip install pyinstaller
-python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.5.2 --add-data "dragut.png;." "dragut IDE.py"
+python -m PyInstaller --onefile --windowed --name Dragut-IDE-4.6.0 --add-data "dragut.png;." "dragut IDE.py"
 ```
 
 ## Older versions

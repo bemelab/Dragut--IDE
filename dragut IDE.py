@@ -36,7 +36,8 @@ from dataclasses import replace
 from PyQt6.QtCore import QSaveFile, QIODevice
 
 APP_NAME = "Dragut IDE"
-VERSION = "4.5.2"
+VERSION = "4.6.0"
+RATES = (9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
 BUILD = "DISASM 1"
 from protocol1 import Transfer, read_key
 from themes import THEMES, stylesheet
@@ -68,7 +69,9 @@ class Settings:
     auto_status: bool = True
     default_mode: str        = "Serial"
     last_port: str = ""
-    default_baud: int        = 9600
+    default_baud: int        = 115200
+    auto_baud: bool = True
+    save_baud: bool = False
     default_tcp_ip: str      = "127.0.0.1"
     default_tcp_port: int    = 9000
     send_mode: str           = "ASCII"
@@ -353,9 +356,15 @@ class ConfigDialog(QDialog):
         self.theme_combo.addItems(list(THEMES))
         self.theme_combo.setCurrentText(settings.theme)
         layout.addRow("Theme:", self.theme_combo)
-        self.auto_status = QCheckBox("yaZEKA auto status (9600 baud)")
+        self.auto_status = QCheckBox("yaZEKA auto status")
         self.auto_status.setChecked(settings.auto_status)
         layout.addRow(self.auto_status)
+        self.auto_baud = QCheckBox("yaZEKA Auto Baud + Sync (serial probes)")
+        self.auto_baud.setChecked(settings.auto_baud)
+        layout.addRow(self.auto_baud)
+        self.save_baud = QCheckBox("Save Baud on board when changing speed")
+        self.save_baud.setChecked(settings.save_baud)
+        layout.addRow(self.save_baud)
         self.send_mode    = QComboBox(); self.send_mode.addItems(["ASCII","HEX"])
         self.eol          = QComboBox(); self.eol.addItems(["None","CR","LF","CRLF","Custom"])
         self.custom_eol   = QLineEdit()
@@ -421,6 +430,8 @@ class ConfigDialog(QDialog):
         s = replace(self.settings)
         s.theme = self.theme_combo.currentText()
         s.auto_status = self.auto_status.isChecked()
+        s.auto_baud = self.auto_baud.isChecked()
+        s.save_baud = self.save_baud.isChecked()
         s.send_mode      = self.send_mode.currentText()
         s.eol            = self.eol.currentText()
         s.custom_eol     = self.custom_eol.text()
@@ -487,6 +498,10 @@ class IOManager:
                 try: self.tcp_sock.close()
                 except Exception: pass
                 self.tcp_sock = None
+
+    def change_rate(self, rate):
+        with self._lock:
+            self.serial_conn.baudrate = rate
 
     def write(self, data: bytes) -> None:
         with self._lock:
@@ -713,6 +728,11 @@ class AdvancedIDEWindow(QMainWindow):
         self.log_writer.failed.connect(self._log_failed)
         self.log_file_path   = ""
 
+        self.baud_timer = QTimer(self)
+        self.baud_timer.setSingleShot(True)
+        self.baud_timer.timeout.connect(self._rate_timeout)
+        self.rate_phase = ""
+        self.rate_capable = False
         self.probe_timer = QTimer(self)
         self.probe_timer.setSingleShot(True)
         self.probe_timer.timeout.connect(self._probe_status)
@@ -804,7 +824,7 @@ class AdvancedIDEWindow(QMainWindow):
         self.safe_connect.setChecked(True)
         self.safe_connect.setToolTip("Bağlantı sırasında kartın sıfırlanmasını önler. RAM içeriğini korumak için açık bırakın.")
         strip.addWidget(self.safe_connect)
-        self.protocol_label = QLabel("Protocol 1 • 9600 baud • Ready. bekleyin")
+        self.protocol_label = QLabel("Protocol 1 • Auto Baud • Ready. bekleyin")
         self.protocol_label.setObjectName("notice")
         self.protocol_label.setTextFormat(Qt.TextFormat.PlainText)
         self.protocol_label.setMinimumWidth(0)
@@ -856,7 +876,8 @@ class AdvancedIDEWindow(QMainWindow):
 
         lbl("Baud")
         self.baud_combo = QComboBox()
-        self.baud_combo.addItems(["9600","19200","38400","57600","115200","230400","460800","921600"])
+        self.baud_combo.addItems(list(map(str, RATES)))
+        self.baud_combo.activated.connect(self._select_rate)
         self.baud_combo.setCurrentText(str(self.settings.default_baud))
         top.addWidget(self.baud_combo)
 
@@ -1247,12 +1268,14 @@ class AdvancedIDEWindow(QMainWindow):
             self._probes = 0
             self._set_console_state("UNKNOWN")
             self._lock_connection(True)
+            if mode == "Serial" and self.settings.auto_baud and self.settings.auto_status and baud in RATES:
+                self._scan_rates(baud)
             if mode == "Serial":
                 self.settings.last_port = port
             self.connect_btn.setText("Stop Monitoring")
             self.connect_btn.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop))
             self.settings.default_mode = mode
-            if mode == "Serial": self.settings.default_baud = int(self.baud_combo.currentText())
+            if mode == "Serial": self.settings.default_baud = baud
             else:
                 self.settings.default_tcp_ip   = self.ip_input.text().strip()
                 self.settings.default_tcp_port  = int(self.tcp_port_input.text().strip())
@@ -1267,12 +1290,17 @@ class AdvancedIDEWindow(QMainWindow):
             self._protocol_note(f"Bağlantı kesildi. USB bağlantısını ve port kullanımını kontrol edin. {message}")
 
     def _upload_busy(self):
+        if self.rate_phase:
+            return True
         if self.transfer is not None:
             self.statusBar().showMessage("Upload in progress", 1500)
             return True
         return False
 
     def _disconnect(self):
+        self.baud_timer.stop()
+        self.rate_phase = ""
+        self.rate_capable = False
         self._cancel_upload()
         self.io_mgr.disconnect()
         self._console_tail = b""
@@ -1295,7 +1323,108 @@ class AdvancedIDEWindow(QMainWindow):
 
     def _is_basic_port(self):
         port = self.io_mgr.serial_conn
-        return bool(port and port.is_open and port.baudrate == 9600)
+        return bool(port and port.is_open and (port.baudrate == 9600 or self.rate_capable))
+
+    def _scan_rates(self, first):
+        self.scan_order = list(dict.fromkeys((first, 9600, *RATES))) + [first]
+        self.rate_phase = "scan"
+        self.rate_capable = False
+        self._set_console_state("SYNC")
+        self._rate_timeout()
+
+    def _rate_timeout(self):
+        port = self.io_mgr.serial_conn
+        if not port or not self.rate_phase:
+            return
+        if self.rate_phase == "recover":
+            self._scan_rates(9600)
+            return
+        if self.rate_phase != "scan":
+            self.rate_phase = "recover"
+            self.protocol_label.setText("Baud • 9600 recovery")
+            self.baud_timer.start(2200)
+            return
+        while self.scan_order:
+            rate = self.scan_order.pop(0)
+            try:
+                if rate != port.baudrate:
+                    self.io_mgr.change_rate(rate)
+                self.rate_rx = b""
+                self.io_mgr.write(b"\0")
+                self.tx_total += 1
+                self.protocol_label.setText(f"Auto Baud • {rate}")
+                self.baud_timer.start(300)
+                return
+            except (ValueError, OSError, RuntimeError):
+                continue
+        self._finish_rate("UNKNOWN", False)
+        self.protocol_label.setText("Auto Baud • No response. Check speed and firmware.")
+
+    def _finish_rate(self, state, capable=True):
+        self.baud_timer.stop()
+        self.rate_phase = ""
+        self.rate_capable = capable
+        rate = self.io_mgr.serial_conn.baudrate
+        self.baud_combo.setCurrentText(str(rate))
+        self._console_tail = self._probe_buffer = b""
+        self._status_supported = capable
+        self._probes = 0
+        self._set_console_state(state)
+        self._update_statusbar()
+        if capable:
+            self.settings.default_baud = rate
+            self.settings_mgr.save()
+            if state == "READY":
+                self.protocol_label.setText(f"Ready. • {rate} baud")
+
+    def _select_rate(self, index):
+        port = self.io_mgr.serial_conn
+        if not port:
+            return
+        target = int(self.baud_combo.itemText(index))
+        self.baud_combo.setCurrentText(str(port.baudrate))
+        if (not self.rate_capable or self.rate_phase or self.transfer or
+                self.console_state != "READY" or not self.settings.auto_baud):
+            return
+        self.rate_target = target
+        self.rate_save = self.settings.save_baud
+        try:
+            self._write_console(f"BAUD {target}\r".encode())
+        except (OSError, ValueError, RuntimeError) as exc:
+            self._protocol_note(str(exc))
+            return
+        self.rate_phase = "switch"
+        self.rate_rx = b""
+        self._set_console_state("SYNC")
+        self.protocol_label.setText(f"Baud • {port.baudrate} → {target}")
+        self.baud_timer.start(1200)
+
+    def _rate_data(self, data):
+        self.rate_rx = (self.rate_rx + data)[-512:]
+        port = self.io_mgr.serial_conn
+        for frame in re.finditer(rb"\x02YZB (\w+) (\w+)\x03", self.rate_rx):
+            key, value = frame.groups()
+            if self.rate_phase == "scan":
+                if key == str(port.baudrate).encode() and value in (b"READY", b"INPUT", b"RUNNING", b"BUSY"):
+                    self._finish_rate(value.decode())
+                    return
+            elif self.rate_phase in ("switch", "confirm") and value == str(self.rate_target).encode():
+                if self.rate_phase == "switch" and key == b"SWITCH":
+                    self.rate_rx = b""
+                    self.rate_phase = "confirm"
+                    try:
+                        self.io_mgr.change_rate(self.rate_target)
+                        self.io_mgr.write(b"\x07" if self.rate_save else b"\x06")
+                        self.tx_total += 1
+                        self.baud_timer.start(1200)
+                    except (ValueError, OSError, RuntimeError):
+                        self._rate_timeout()
+                    return
+                if self.rate_phase == "confirm" and key in (b"OK", b"UNSAVED"):
+                    self._finish_rate("READY")
+                    if key == b"UNSAVED":
+                        self._protocol_note("Baud changed but could not be saved on board.")
+                    return
 
     def _probe_status(self):
         if (not self.settings.auto_status or not self._is_basic_port() or
@@ -1345,6 +1474,12 @@ class AdvancedIDEWindow(QMainWindow):
         self.console_state = state
         basic = self._is_basic_port()
         self.probe_timer.stop()
+        if self.io_mgr.serial_conn:
+            live = self.rate_capable and self.settings.auto_baud and state == "READY" and self.transfer is None
+            self.baud_combo.setEnabled(live)
+            self.baud_combo.setToolTip("Auto Sync" if live else "Requires idle yaZEKA with Auto Baud")
+        if self.rate_phase:
+            basic = False
         if basic and self.settings.auto_status and self.transfer is None and state not in ("READY", "OFFLINE"):
             self.probe_timer.start(1000 if self._status_supported else 250)
         self.board_state.setText(state if basic or state == "OFFLINE" else "TERMINAL")
@@ -1364,7 +1499,7 @@ class AdvancedIDEWindow(QMainWindow):
         elif state == "READY" and previous != "READY":
             self.protocol_label.setText("Ready. • Protokol işlemleri kullanılabilir.")
         elif state == "OFFLINE":
-            self.protocol_label.setText("Protocol 1 • 9600 baud")
+            self.protocol_label.setText("Protocol 1 • Auto Baud")
 
     def _observe_console(self, data):
         if not data or not self._is_basic_port() or self.transfer is not None:
@@ -1451,6 +1586,9 @@ class AdvancedIDEWindow(QMainWindow):
         if hex_lines:
             self._insert_text(self.hex_rx, "\n".join(hex_lines) + "\n", self.settings.terminal_autoscroll)
 
+        if self.rate_phase:
+            self._rate_data(data)
+            return
         if self.settings.auto_status:
             data = self._status_stream(data)
         else:
@@ -1520,9 +1658,9 @@ class AdvancedIDEWindow(QMainWindow):
         if self._upload_busy():
             return
         port = self.io_mgr.serial_conn
-        if not port or not port.is_open or port.baudrate != 9600 or (
-                port.port != self.port_combo.currentText() or self.baud_combo.currentText() != "9600"):
-            self._protocol_note("Protokol 1 için 9600 baud seri bağlantı açın.")
+        if not self._is_basic_port() or (
+                port.port != self.port_combo.currentText() or self.baud_combo.currentText() != str(port.baudrate)):
+            self._protocol_note("Auto Baud veya 9600 baud bağlantısını kontrol edin.")
             return
         if not self._require_ready():
             return
@@ -1757,6 +1895,7 @@ class AdvancedIDEWindow(QMainWindow):
             if res != QMessageBox.StandardButton.Yes:
                 event.ignore(); return
         self.probe_timer.stop()
+        self.baud_timer.stop()
         self.rate_timer.stop()
         self.rx_worker.stop()
         self.rx_worker.wait()
